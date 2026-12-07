@@ -59,18 +59,25 @@ struct AlignedTextView: NSViewRepresentable {
         updateDynamicProperties(container)
 
         let previousText = container.textView.string
-        if previousText != text {
+        let incomingText = text as NSString
+        // Сравнение Swift String каноническое: оно нормализует Unicode на
+        // каждом символе. Для нередактируемого предпросмотра хватает
+        // буквального сравнения: текст приходит из модели, а не из ввода.
+        let textIsUnchanged = isEditable
+            ? previousText == text
+            : incomingText.isEqual(to: previousText)
+        if !textIsUnchanged {
             let clip = container.scrollView.contentView
             let previousOrigin = clip.bounds.origin
             // Потоковый предпросмотр дописывает текст в конец. Дописывание
             // сохраняет уже разложенный префикс, а присваивание всей строки
             // заставляет TextKit разложить документ заново. Полная раскладка
             // ниже выполняется в любом случае: ползунок должен знать объём.
-            let previousLength = previousText.utf16.count
-            if !isEditable, previousLength > 0,
+            if !isEditable,
                let storage = container.textView.textStorage,
-               (text as NSString).hasPrefix(previousText) {
-                let appended = (text as NSString).substring(from: previousLength)
+               storage.length > 0,
+               incomingText.hasPrefix(previousText) {
+                let appended = incomingText.substring(from: storage.length)
                 storage.beginEditing()
                 storage.replaceCharacters(
                     in: NSRange(location: storage.length, length: 0),
