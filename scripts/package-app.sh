@@ -33,6 +33,27 @@ install -d "$staging_app/Contents/MacOS" "$staging_app/Contents/Resources" \
 # follows symlinks breaks its code signature.
 ditto "$sparkle_framework_path" "$staging_app/Contents/Frameworks/Sparkle.framework"
 install -m 755 "$executable_path" "$staging_app/Contents/MacOS/Rusifikator"
+# Sparkle is distributed as universal binaries while this application is built
+# for one architecture (README: Apple Silicon, arm64). Keep only the slice the
+# application can load, so the update machinery carries no foreign code. The
+# bundle is re-signed below, and the packaging guard compares the framework's
+# external symbols with a frozen snapshot.
+staged_sparkle="$staging_app/Contents/Frameworks/Sparkle.framework"
+app_architectures=$(lipo -archs "$staging_app/Contents/MacOS/Rusifikator")
+if [[ "$app_architectures" != *" "* ]]; then
+  while IFS= read -r -d '' binary; do
+    binary_architectures=$(lipo -archs "$binary" 2>/dev/null) || continue
+    # Only fat binaries need work; a thin binary is already at its final size.
+    [[ "$binary_architectures" == *" "* ]] || continue
+    [[ "$binary_architectures" == *"$app_architectures"* ]] || {
+      print -u2 "No $app_architectures slice in $binary"
+      exit 1
+    }
+    lipo "$binary" -thin "$app_architectures" -output "$binary.thin"
+    install -m 755 "$binary.thin" "$binary"
+    rm -f "$binary.thin"
+  done < <(find "$staged_sparkle" -type f -print0)
+fi
 # The release build keeps every local symbol in the symbol table, which nothing
 # reads at run time. Debugging information is not part of the shipped bundle, so
 # removing local symbols shrinks the executable without touching exported names,
