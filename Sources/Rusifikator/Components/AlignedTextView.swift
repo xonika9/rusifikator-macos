@@ -58,10 +58,31 @@ struct AlignedTextView: NSViewRepresentable {
         context.coordinator.isFocused = $isFocused
         updateDynamicProperties(container)
 
-        if container.textView.string != text {
+        let previousText = container.textView.string
+        if previousText != text {
             let clip = container.scrollView.contentView
             let previousOrigin = clip.bounds.origin
-            container.textView.string = text
+            // Потоковый предпросмотр дописывает текст в конец. Дописывание
+            // сохраняет уже разложенный префикс, а присваивание всей строки
+            // заставляет TextKit разложить документ заново. Полная раскладка
+            // ниже выполняется в любом случае: ползунок должен знать объём.
+            let previousLength = previousText.utf16.count
+            if !isEditable, previousLength > 0,
+               let storage = container.textView.textStorage,
+               (text as NSString).hasPrefix(previousText) {
+                let appended = (text as NSString).substring(from: previousLength)
+                storage.beginEditing()
+                storage.replaceCharacters(
+                    in: NSRange(location: storage.length, length: 0),
+                    with: NSAttributedString(
+                        string: appended,
+                        attributes: container.textView.typingAttributes
+                    )
+                )
+                storage.endEditing()
+            } else {
+                container.textView.string = text
+            }
             container.textView.undoManager?.removeAllActions()
             container.layOutWholeText()
             if preservesScrollPosition {
