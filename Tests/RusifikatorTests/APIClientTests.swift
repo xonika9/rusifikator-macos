@@ -276,7 +276,25 @@ final class APIClientTests: XCTestCase {
             return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
         }
 
-        let result = try await performRequest()
+        let clock = ManualNetworkClock()
+        let sleeps = expectation(description: "Deadline and retry pause installed")
+        sleeps.expectedFulfillmentCount = 2
+        clock.onSleep = { sleeps.fulfill() }
+        let client = makeClient(clock: clock)
+        let requestID = fixedRequestID
+        let task = Task {
+            try await client.clean(
+                text: "TEXT",
+                baseURL: URL(string: "https://example.com")!,
+                model: "model",
+                apiKey: "key",
+                systemPrompt: "SYSTEM",
+                requestID: requestID
+            )
+        }
+        await fulfillment(of: [sleeps], timeout: 2)
+        clock.advance(by: .milliseconds(500))
+        let result = try await task.value
 
         XCTAssertEqual(result, "Готово")
         XCTAssertEqual(lock.withLock { requestCount }, 2)
@@ -292,8 +310,27 @@ final class APIClientTests: XCTestCase {
             throw URLError(.secureConnectionFailed)
         }
 
+        let clock = ManualNetworkClock()
+        let sleeps = expectation(description: "Deadline and retry pause installed")
+        sleeps.expectedFulfillmentCount = 2
+        clock.onSleep = { sleeps.fulfill() }
+        let client = makeClient(clock: clock)
+        let requestID = fixedRequestID
+        let task = Task {
+            try await client.clean(
+                text: "TEXT",
+                baseURL: URL(string: "https://example.com")!,
+                model: "model",
+                apiKey: "key",
+                systemPrompt: "SYSTEM",
+                requestID: requestID
+            )
+        }
+        await fulfillment(of: [sleeps], timeout: 2)
+        clock.advance(by: .milliseconds(500))
+
         do {
-            _ = try await performRequest()
+            _ = try await task.value
             XCTFail("Expected secure connection failure")
         } catch {
             XCTAssertEqual(
@@ -314,8 +351,13 @@ final class APIClientTests: XCTestCase {
         let lock = NSLock()
         var requestCount = 0
         let messages = LockedMessages()
+        let clock = ManualNetworkClock()
+        let sleeps = expectation(description: "Deadline and retry pause installed")
+        sleeps.expectedFulfillmentCount = 2
+        clock.onSleep = { sleeps.fulfill() }
         let client = OpenAICompatibleClient(
             protocolClasses: [URLProtocolStub.self],
+            clock: clock,
             diagnosticSink: { messages.append($0.message) }
         )
         URLProtocolStub.handler = { _ in
@@ -329,14 +371,20 @@ final class APIClientTests: XCTestCase {
             return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
         }
 
-        _ = try await client.clean(
-            text: "Секретный текст",
-            baseURL: XCTUnwrap(URL(string: "https://example.com")),
-            model: "model",
-            apiKey: "secret-key",
-            systemPrompt: "SYSTEM",
-            requestID: fixedRequestID
-        )
+        let requestID = fixedRequestID
+        let task = Task {
+            try await client.clean(
+                text: "Секретный текст",
+                baseURL: URL(string: "https://example.com")!,
+                model: "model",
+                apiKey: "secret-key",
+                systemPrompt: "SYSTEM",
+                requestID: requestID
+            )
+        }
+        await fulfillment(of: [sleeps], timeout: 2)
+        clock.advance(by: .milliseconds(500))
+        _ = try await task.value
 
         XCTAssertTrue(
             messages.values.contains(
@@ -457,11 +505,15 @@ final class APIClientTests: XCTestCase {
     func testCancellationIsCategorizedWithoutRetry() async throws {
         let lock = NSLock()
         var requestCount = 0
+        // Keep the response pending without blocking a shared URL loading
+        // thread after this test finishes, which would delay the next test.
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
         URLProtocolStub.handler = { _ in
             lock.withLock {
                 requestCount += 1
             }
-            Thread.sleep(forTimeInterval: 1)
+            _ = release.wait(timeout: .now() + 2)
             return .json(#"{"choices":[{"message":{"content":"Поздно"}}]}"#)
         }
 
@@ -750,8 +802,10 @@ final class APIClientTests: XCTestCase {
         catch { XCTAssertEqual(error as? APIError, .cancelled) }
     }
 
-    private func makeClient() -> OpenAICompatibleClient {
-        OpenAICompatibleClient(protocolClasses: [URLProtocolStub.self])
+    private func makeClient(
+        clock: any NetworkClock = ContinuousNetworkClock()
+    ) -> OpenAICompatibleClient {
+        OpenAICompatibleClient(protocolClasses: [URLProtocolStub.self], clock: clock)
     }
 
     private func performRequest() async throws -> String {
