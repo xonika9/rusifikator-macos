@@ -54,6 +54,15 @@ if [[ "$app_architectures" != *" "* ]]; then
     rm -f "$binary.thin"
   done < <(find "$staged_sparkle" -type f -print0)
 fi
+# Headers and module maps are develop-time material for code that links against
+# Sparkle. This bundle is the finished application, which links against the
+# build artifacts rather than this copy, so the shipped framework does not need
+# them. The symlinks point at the removed versioned directories.
+rm -rf "$staged_sparkle/Versions/B/Headers" \
+  "$staged_sparkle/Versions/B/PrivateHeaders" \
+  "$staged_sparkle/Versions/B/Modules"
+rm -f "$staged_sparkle/Headers" "$staged_sparkle/PrivateHeaders" \
+  "$staged_sparkle/Modules"
 # The release build keeps every local symbol in the symbol table, which nothing
 # reads at run time. Debugging information is not part of the shipped bundle, so
 # removing local symbols shrinks the executable without touching exported names,
