@@ -6,8 +6,8 @@ struct StreamingResponseDecoder {
     static let maximumEventBytes = 1_024 * 1_024
     static let maximumTextBytes = 4 * 1_024 * 1_024
     private let jsonDecoder = JSONDecoder()
-    private var line = Data()
-    private var event = Data()
+    private var line: [UInt8] = []
+    private var event: [UInt8] = []
     private var hasData = false
     private var eventBytes = 0
     private var textBytes = 0
@@ -59,7 +59,9 @@ struct StreamingResponseDecoder {
         guard count <= Self.maximumEventBytes - eventBytes - line.count else {
             throw APIError.responseTooLarge
         }
-        if count > 0 { line.append(bytes.baseAddress!.advanced(by: start), count: count) }
+        if count > 0 {
+            line.append(contentsOf: UnsafeBufferPointer(start: bytes.baseAddress! + start, count: count))
+        }
     }
 
     mutating func finish() throws -> String {
@@ -70,54 +72,54 @@ struct StreamingResponseDecoder {
     }
 
     private mutating func endLine() throws {
-        var bytes = line
-        line.removeAll(keepingCapacity: true)
         if firstLine {
             firstLine = false
-            if bytes.starts(with: [0xEF, 0xBB, 0xBF]) { bytes.removeFirst(3) }
+            if line.starts(with: [0xEF, 0xBB, 0xBF]) { line.removeFirst(3) }
         }
-        if bytes.isEmpty {
+        if line.isEmpty {
             try dispatchEvent()
             eventBytes = 0
             return
         }
-        guard bytes.count + 1 <= Self.maximumEventBytes - eventBytes else { throw APIError.responseTooLarge }
-        eventBytes += bytes.count + 1
-        let colon = bytes.firstIndex(of: 58) ?? bytes.endIndex
-        guard bytes[..<colon].elementsEqual([100, 97, 116, 97]) else {
-            guard String(data: bytes, encoding: .utf8) != nil else { throw APIError.invalidStreamingResponse }
+        guard line.count + 1 <= Self.maximumEventBytes - eventBytes else { throw APIError.responseTooLarge }
+        eventBytes += line.count + 1
+        let colon = line.firstIndex(of: 58) ?? line.endIndex
+        guard line[..<colon].elementsEqual([100, 97, 116, 97]) else {
+            guard String(bytes: line, encoding: .utf8) != nil else { throw APIError.invalidStreamingResponse }
+            line.removeAll(keepingCapacity: true)
             return
         }
-        var value = colon == bytes.endIndex ? Data() : Data(bytes[bytes.index(after: colon)...])
-        if value.first == 32 { value.removeFirst() }
+        var valueStart = colon == line.endIndex ? line.endIndex : line.index(after: colon)
+        if valueStart < line.endIndex, line[valueStart] == 32 { valueStart += 1 }
         if hasData {
             event.append(10)
-            event.append(value)
+            event.append(contentsOf: line[valueStart...])
         } else {
-            event = value
+            event = Array(line[valueStart...])
         }
         hasData = true
+        line.removeAll(keepingCapacity: true)
     }
 
     private mutating func dispatchEvent() throws {
         guard hasData else { return }
         hasData = false
-        let data = event
-        event.removeAll(keepingCapacity: true)
-        guard !data.isEmpty else { return }
+        guard !event.isEmpty else { return }
         guard !done else { throw APIError.invalidStreamingResponse }
-        if data.elementsEqual([91, 68, 79, 78, 69, 93]) {
+        if event.elementsEqual([91, 68, 79, 78, 69, 93]) {
             guard stopped else { throw APIError.invalidStreamingResponse }
             done = true
+            event.removeAll(keepingCapacity: true)
             return
         }
         let chunk: Chunk
-        if let fast = FastReader.parse(data) {
+        if let fast = event.withUnsafeBufferPointer({ FastReader.parse(UnsafeRawBufferPointer($0)) }) {
             chunk = fast
         } else {
-            do { chunk = try jsonDecoder.decode(Chunk.self, from: data) }
+            do { chunk = try jsonDecoder.decode(Chunk.self, from: Data(event)) }
             catch { throw APIError.invalidStreamingResponse }
         }
+        event.removeAll(keepingCapacity: true)
         if chunk.choices.isEmpty { return }
         guard chunk.choices.count == 1, let choice = chunk.choices.first,
               choice.index == 0, choice.delta.toolCalls == nil,
@@ -155,14 +157,12 @@ struct StreamingResponseDecoder {
     /// everything else, so `JSONDecoder` keeps its exact acceptance rules for
     /// exotic payloads and malformed input.
     private enum FastReader {
-        static func parse(_ data: Data) -> Chunk? {
-            data.withUnsafeBytes { raw -> Chunk? in
-                var reader = Reader(bytes: raw)
-                guard reader.isValidUTF8() else { return nil }
-                guard let chunk = reader.parseEnvelope() else { return nil }
-                guard reader.isAtEnd else { return nil }
-                return chunk
-            }
+        static func parse(_ raw: UnsafeRawBufferPointer) -> Chunk? {
+            var reader = Reader(bytes: raw)
+            guard reader.isValidUTF8() else { return nil }
+            guard let chunk = reader.parseEnvelope() else { return nil }
+            guard reader.isAtEnd else { return nil }
+            return chunk
         }
 
         private struct Key {
