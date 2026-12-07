@@ -33,6 +33,12 @@ install -d "$staging_app/Contents/MacOS" "$staging_app/Contents/Resources" \
 # follows symlinks breaks its code signature.
 ditto "$sparkle_framework_path" "$staging_app/Contents/Frameworks/Sparkle.framework"
 install -m 755 "$executable_path" "$staging_app/Contents/MacOS/Rusifikator"
+# The release build keeps every local symbol in the symbol table, which nothing
+# reads at run time. Debugging information is not part of the shipped bundle, so
+# removing local symbols shrinks the executable without touching exported names,
+# Swift metadata, or the sections the runtime loads. External symbols are
+# compared against a frozen snapshot by the packaging guard.
+strip -x "$staging_app/Contents/MacOS/Rusifikator"
 install -m 644 "$info_plist_path" "$staging_app/Contents/Info.plist"
 install -m 644 \
   "$repo_root/Sources/Rusifikator/Resources/SystemPrompt.txt" \
