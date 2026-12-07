@@ -749,8 +749,19 @@ final class APIClientTests: XCTestCase {
 
     func testStreamingRawBodyLimitIncludesIgnoredSSEOverhead() async throws {
         let stop = #"data: {"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}"# + "\n\ndata: [DONE]\n\n"
-        let padding = 4 * 1_024 * 1_024 - stop.utf8.count
-        let exact = Data((String(repeating: ":\n\n", count: padding/3) + String(repeating: "\n", count: padding % 3) + stop).utf8)
+        let paddingBytes = 4 * 1_024 * 1_024 - stop.utf8.count
+        // Long comment lines keep the 4 MB ignored overhead without making the
+        // decoder walk millions of three-byte lines.
+        let commentLine = String(repeating: ":", count: 1_023) + "\n\n"
+        let remainder = paddingBytes % commentLine.utf8.count
+        var padding = String(repeating: commentLine, count: paddingBytes / commentLine.utf8.count)
+        if remainder >= 2 {
+            padding += String(repeating: ":", count: remainder - 2) + "\n\n"
+        } else if remainder == 1 {
+            padding += "\n"
+        }
+        let exact = Data((padding + stop).utf8)
+        XCTAssertEqual(exact.count, 4 * 1_024 * 1_024)
         for (body, accepted) in [(exact, true), (exact + Data([10]), false)] {
             URLProtocolStub.handler = { _ in .init(headers: ["Content-Type": "text/event-stream"], body: body, chunkSize: 65536) }
             do {
