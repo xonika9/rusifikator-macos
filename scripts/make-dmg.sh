@@ -23,11 +23,14 @@ ln -s /Applications "$staging_root/Applications"
 
 install -d "$release_dir"
 rm -f "$dmg_path"
+# ULMO is the LZMA-compressed UDIF format: the image stays a plain mountable
+# volume, but compresses noticeably better than UDZO's zlib. LZMA images mount
+# on macOS 10.15 and newer; the application itself already requires macOS 26.
 hdiutil create \
   -volname "Русификатор $display_version" \
   -srcfolder "$staging_root" \
   -fs HFS+ \
-  -format UDZO \
+  -format ULMO \
   -quiet \
   "$dmg_path"
 
