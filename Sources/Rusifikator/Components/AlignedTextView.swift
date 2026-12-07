@@ -58,10 +58,38 @@ struct AlignedTextView: NSViewRepresentable {
         context.coordinator.isFocused = $isFocused
         updateDynamicProperties(container)
 
-        if container.textView.string != text {
+        let previousText = container.textView.string
+        let incomingText = text as NSString
+        // Сравнение Swift String каноническое: оно нормализует Unicode на
+        // каждом символе. Для нередактируемого предпросмотра хватает
+        // буквального сравнения: текст приходит из модели, а не из ввода.
+        let textIsUnchanged = isEditable
+            ? previousText == text
+            : incomingText.isEqual(to: previousText)
+        if !textIsUnchanged {
             let clip = container.scrollView.contentView
             let previousOrigin = clip.bounds.origin
-            container.textView.string = text
+            // Потоковый предпросмотр дописывает текст в конец. Дописывание
+            // сохраняет уже разложенный префикс, а присваивание всей строки
+            // заставляет TextKit разложить документ заново. Полная раскладка
+            // ниже выполняется в любом случае: ползунок должен знать объём.
+            if !isEditable,
+               let storage = container.textView.textStorage,
+               storage.length > 0,
+               incomingText.hasPrefix(previousText) {
+                let appended = incomingText.substring(from: storage.length)
+                storage.beginEditing()
+                storage.replaceCharacters(
+                    in: NSRange(location: storage.length, length: 0),
+                    with: NSAttributedString(
+                        string: appended,
+                        attributes: container.textView.typingAttributes
+                    )
+                )
+                storage.endEditing()
+            } else {
+                container.textView.string = text
+            }
             container.textView.undoManager?.removeAllActions()
             container.layOutWholeText()
             if preservesScrollPosition {
