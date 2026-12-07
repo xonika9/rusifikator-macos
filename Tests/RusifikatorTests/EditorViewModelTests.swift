@@ -826,11 +826,15 @@ private actor ControlledEditorCredentials: AsyncCredentialStoring {
         try await withCheckedThrowingContinuation { continuations.append($0) }
     }
     func waitForReads(_ count: Int) async {
-        for _ in 0..<500 {
-            if continuations.count == count { return }
-            await Task.yield()
+        // Deadline-based waiting keeps the check robust under a loaded machine,
+        // where a fixed number of yields may not schedule the reading task.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while continuations.count != count && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(1))
         }
-        XCTFail("Expected credential reads: \(count)")
+        if continuations.count != count {
+            XCTFail("Expected credential reads: \(count)")
+        }
     }
     func complete(read: Int, key: String) { continuations[read].resume(returning: key) }
     func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) async throws {}
