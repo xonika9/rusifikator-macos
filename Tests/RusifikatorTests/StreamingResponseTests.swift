@@ -96,6 +96,35 @@ final class StreamingResponseTests: XCTestCase {
         }
     }
 
+    func testEscapedContentUnknownFieldsAndWhitespaceDecode() throws {
+        let body = #"data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1728000000,"model":"gpt","usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3},"choices":[ {"index":0,"logprobs":null,"delta":{"role":"assistant","content":"a\nb\"c\\d\u041F\ud83d\udc4b"},"finish_reason":null} ]}"# + "\n\n"
+        let tail = #"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"# + "\n\ndata: [DONE]\n\n"
+        var decoder = StreamingResponseDecoder()
+        XCTAssertEqual(try decoder.append(Data((body + tail).utf8)), "a\nb\"c\\dП👋")
+        XCTAssertEqual(try decoder.finish(), "a\nb\"c\\dП👋")
+    }
+
+    func testMalformedJSONInsideConsumedAndIgnoredFieldsIsRejected() throws {
+        let payloads = [
+            #"{"choices":[{"index":0,"delta":{"content":"a\qb"}}]}"#,
+            "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\nb\"}}]}",
+            #"{"choices":[{"index":0,"delta":{"content":"\ud83d"}}]}"#,
+            #"{"choices":[{"index":0,"delta":{"content":"x","tool_calls":5}}]}"#,
+            #"{"choices":[{"index":0,"delta":{"content":"x","function_call":"y"}}]}"#
+        ]
+        for payload in payloads {
+            var decoder = StreamingResponseDecoder()
+            XCTAssertThrowsError(try decoder.append(Data(("data: " + payload + "\n\n").utf8)))
+        }
+        let invalidUTF8 = Data(#"data: {"choices":[{"index":0,"delta":{"content":""#.utf8) + Data([0xFF])
+            + Data(#""}}]}"#.utf8) + Data("\n\n".utf8)
+        var decoder = StreamingResponseDecoder()
+        XCTAssertThrowsError(try decoder.append(invalidUTF8))
+        let unknownArrays = #"data: {"choices":[{"index":0,"delta":{"content":"ok"},"provider":{"nested":[true,false,null,{"deep":[1,2.5e-3]}]}}]}"# + "\n\n"
+        var nested = StreamingResponseDecoder()
+        XCTAssertEqual(try nested.append(Data(unknownArrays.utf8)), "ok")
+    }
+
     func testFieldTypesRejectBooleanIndexAndPreserveNullServiceFields() throws {
         let invalid = [
             #"{"choices":[{"index":false,"delta":{"content":"wrong"}}]}"#,
