@@ -25,6 +25,10 @@ class ReleaseScriptTests(unittest.TestCase):
             "release-metadata.sh", "release-checks.sh", "verify-release-artifacts.sh"
         ):
             shutil.copy2(REPOSITORY / "scripts" / name, self.scripts / name)
+        # release-checks.sh runs this script; fixtures stub it to avoid recursion.
+        self.write_executable(
+            self.scripts / "test-release-scripts.py", "#!/usr/bin/env python3\n"
+        )
         resources = self.root / "Sources/Rusifikator/Resources"
         resources.mkdir(parents=True)
         (resources / "Rusifikator-Info.plist").write_bytes(plistlib.dumps({
@@ -64,23 +68,38 @@ class ReleaseScriptTests(unittest.TestCase):
             for path in (image, appcast)
         ))
 
-    def test_secret_scan_reports_files_without_disclosing_matching_text(self):
+    def prepare_release_check_repo(self, swift_script="#!/bin/sh\nexit 0\n",
+                                   write_changelog=True):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        (self.root / "CHANGELOG.md").write_text("## 26.11.22.1 — 2026-11-22\n")
-        candidate = self.root / "candidate.txt"
-        candidate.write_text("")
-        subprocess.run(["git", "add", "candidate.txt"], cwd=self.root, check=True)
+        if write_changelog:
+            (self.root / "CHANGELOG.md").write_text("## 26.11.22.1 — 2026-11-22\n")
         fake_bin = self.root / "bin"
-        fake_bin.mkdir()
-        self.write_executable(fake_bin / "swift", "#!/bin/sh\nexit 0\n")
+        fake_bin.mkdir(exist_ok=True)
+        self.write_executable(fake_bin / "swift", swift_script)
         for name in (
             "test-system-prompt.sh", "package-app.sh", "smoke-test-app.sh",
             "build-release-artifacts.sh",
         ):
             self.write_executable(self.scripts / name, "#!/bin/sh\nexit 0\n")
-        env = dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"])
+        return fake_bin
+
+    def test_secret_scan_reports_files_without_disclosing_matching_text(self):
+        build_marker = self.root / "build-ran"
+        fake_bin = self.prepare_release_check_repo(
+            swift_script='#!/bin/sh\ntouch "$BUILD_MARKER"\nexit 0\n'
+        )
+        candidate = self.root / "candidate.txt"
+        candidate.write_text("")
+        subprocess.run(["git", "add", "candidate.txt"], cwd=self.root, check=True)
+        env = dict(
+            os.environ,
+            PATH=str(fake_bin) + os.pathsep + os.environ["PATH"],
+            BUILD_MARKER=str(build_marker),
+        )
         for marker in (
             "sk-" + "A" * 24,
+            "sk-proj-" + "A" * 24,
+            "sk-ant-" + "B" * 24,
             "ghp_" + "B" * 24,
             "github_pat_" + "C" * 24,
             "-----BEGIN RSA " + "PRIVATE KEY-----",
@@ -91,10 +110,13 @@ class ReleaseScriptTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("candidate.txt", result.stderr)
                 self.assertNotIn(marker, result.stdout + result.stderr)
+                self.assertFalse(build_marker.exists())
         candidate.write_text("ordinary text\n")
         result = self.run_script("release-checks.sh", env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(build_marker.exists())
 
+        build_marker.unlink()
         self.write_executable(
             fake_bin / "git", "#!/bin/sh\necho 'untrusted scanner diagnostic' >&2\nexit 2\n"
         )
@@ -102,6 +124,85 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("exit 2", result.stderr)
         self.assertNotIn("untrusted scanner diagnostic", result.stdout + result.stderr)
+        self.assertFalse(build_marker.exists())
+
+    def test_untracked_source_and_research_are_scanned_but_demo_and_ignored_pass(self):
+        (self.root / ".gitignore").write_text(".build/\ndist/\n")
+        build_marker = self.root / "build-ran"
+        fake_bin = self.prepare_release_check_repo(
+            swift_script='#!/bin/sh\ntouch "$BUILD_MARKER"\nexit 0\n'
+        )
+        env = dict(
+            os.environ,
+            PATH=str(fake_bin) + os.pathsep + os.environ["PATH"],
+            BUILD_MARKER=str(build_marker),
+        )
+        demo = self.root / (
+            "docs/research/2026-07-30-transcript-cleaner/interface-prototype.html"
+        )
+        demo.parent.mkdir(parents=True)
+        demo.write_text('<input value="' + "sk-" + "demo-not-a-real-key" + '">\n')
+        subprocess.run(
+            ["git", "add", str(demo.relative_to(self.root))], cwd=self.root, check=True
+        )
+        (self.root / ".build").mkdir(exist_ok=True)
+        (self.root / ".build/leak.txt").write_text("sk-" + "D" * 24 + "\n")
+        (self.root / "dist").mkdir(exist_ok=True)
+        (self.root / "dist/leak.txt").write_text("ghp_" + "E" * 24 + "\n")
+
+        result = self.run_script("release-checks.sh", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(build_marker.exists())
+
+        for path_text in (
+            "Sources/Rusifikator/NewFile.swift",
+            "docs/research/2026-12-15-new/notes.md",
+        ):
+            with self.subTest(path=path_text):
+                path = self.root / path_text
+                path.parent.mkdir(parents=True, exist_ok=True)
+                marker = "sk-proj-" + "F" * 24
+                path.write_text(marker + "\n")
+                build_marker.unlink(missing_ok=True)
+                result = self.run_script("release-checks.sh", env=env)
+                path.unlink()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(path_text, result.stderr)
+                self.assertNotIn(marker, result.stdout + result.stderr)
+                self.assertFalse(build_marker.exists())
+
+    def test_release_script_test_failure_blocks_continuation(self):
+        build_marker = self.root / "build-ran"
+        fake_bin = self.prepare_release_check_repo(
+            swift_script='#!/bin/sh\ntouch "$BUILD_MARKER"\nexit 0\n'
+        )
+        self.write_executable(
+            self.scripts / "test-release-scripts.py",
+            "#!/usr/bin/env python3\nimport sys\nsys.exit(7)\n",
+        )
+        result = self.run_script("release-checks.sh", env=dict(
+            os.environ,
+            PATH=str(fake_bin) + os.pathsep + os.environ["PATH"],
+            BUILD_MARKER=str(build_marker),
+        ))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(build_marker.exists())
+
+    def test_release_script_regression_stage_runs_once(self):
+        fake_bin = self.prepare_release_check_repo()
+        counter = self.root / "release-tests-runs.txt"
+        (self.scripts / "test-release-scripts.py").write_text(
+            "#!/usr/bin/env python3\n"
+            "from pathlib import Path\n"
+            f"counter = Path({str(counter)!r})\n"
+            "with counter.open('a') as stream:\n"
+            "    stream.write('run\\n')\n"
+        )
+        result = self.run_script("release-checks.sh", env=dict(
+            os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"]
+        ))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(counter.read_text().splitlines(), ["run"])
 
     def check_version(self, short, canonical, heading):
         info = self.root / "Sources/Rusifikator/Resources/Rusifikator-Info.plist"

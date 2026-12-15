@@ -33,12 +33,13 @@ scripts/verify-release-artifacts.sh  # verify what was built
 scripts/next-version.sh              # the next calendar version
 ```
 
-`scripts/release-checks.sh` builds, runs the test suite, compares the bundled
-system prompt with its fixture, checks that both version fields hold the same
-calendar version and that `CHANGELOG.md` has a section for it dated the same day,
-scans the worktree for key and token patterns, packages the application,
-smoke-tests the bundle including the single-instance guard, and finally builds
-and verifies the release artifacts.
+`scripts/release-checks.sh` scans tracked and untracked non-ignored text files
+for key and token patterns, runs the release-script regression tests, builds,
+runs the test suite, compares the bundled system prompt with its fixture, checks
+that both version fields hold the same calendar version and that `CHANGELOG.md`
+has a section for it dated the same day, packages the application, smoke-tests
+the bundle including the single-instance guard, and finally builds and verifies
+the release artifacts.
 
 Regression tests for the release guards run without building the application,
 accessing the Keychain or publishing anything:

@@ -11,6 +11,36 @@ step() {
   print "\n=== $1 ==="
 }
 
+step "no secrets in the working tree"
+# git grep uses POSIX regular expressions, so no \b here: the pattern would be
+# rejected and a rejected pattern finds nothing, which reads exactly like a
+# clean tree. --untracked covers new non-ignored files before they are added.
+# The only exclusion is the research prototype's obvious demo placeholder.
+set +e
+# Only filenames may leave the scanner: matching lines can contain real keys.
+secret_hits=$(git -C "$release_repo_root" grep -lIE --untracked \
+  -e '-----BEGIN [A-Z ]*PRIVATE KEY' \
+  -e '(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}' \
+  -e 'ghp_[A-Za-z0-9_-]{20,}' \
+  -e 'github_pat_[A-Za-z0-9_-]{20,}' \
+  -- . \
+  ':(exclude)docs/research/2026-07-30-transcript-cleaner/interface-prototype.html' 2>/dev/null)
+secret_status=$?
+set -e
+(( secret_status <= 1 )) || {
+  print -u2 "The secret scan could not run (exit $secret_status)."
+  exit 1
+}
+[[ -z "$secret_hits" ]] || {
+  print -u2 "The working tree contains something that looks like a secret:"
+  print -u2 "$secret_hits"
+  exit 1
+}
+print "no key or token patterns found"
+
+step "release script tests"
+(cd "$release_repo_root" && python3 scripts/test-release-scripts.py)
+
 step "swift build"
 (cd "$release_repo_root" && swift build)
 
@@ -40,32 +70,6 @@ grep -qxF "## $canonical_version — $release_date" "$release_repo_root/CHANGELO
   exit 1
 }
 print "$canonical_version is consistent"
-
-step "no secrets in the working tree"
-# git grep uses POSIX regular expressions, so no \b here: the pattern would be
-# rejected and a rejected pattern finds nothing, which reads exactly like a
-# clean tree. docs/research holds interface prototypes with obvious placeholder
-# values and never ships.
-set +e
-# Only filenames may leave the scanner: matching lines can contain real keys.
-secret_hits=$(git -C "$release_repo_root" grep -lIE \
-  -e '-----BEGIN [A-Z ]*PRIVATE KEY' \
-  -e '(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9]{16,}' \
-  -e 'ghp_[A-Za-z0-9]{20,}' \
-  -e 'github_pat_[A-Za-z0-9_]{20,}' \
-  -- . ':(exclude)scripts/release-checks.sh' ':(exclude)docs/research' 2>/dev/null)
-secret_status=$?
-set -e
-(( secret_status <= 1 )) || {
-  print -u2 "The secret scan could not run (exit $secret_status)."
-  exit 1
-}
-[[ -z "$secret_hits" ]] || {
-  print -u2 "The working tree contains something that looks like a secret:"
-  print -u2 "$secret_hits"
-  exit 1
-}
-print "no key or token patterns found"
 
 step "package"
 "$release_repo_root/scripts/package-app.sh"
