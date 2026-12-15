@@ -292,6 +292,59 @@ final class AppLaunchTests: XCTestCase {
         _ = app
     }
 
+    func testPopoverStaysLightAquaInDarkModeWithoutChangingGeometryOrSystemAppearance() throws {
+        let app = NSApplication.shared
+        let previousAppearance = app.appearance
+        app.appearance = NSAppearance(named: .darkAqua)
+        let delegate = makeDelegate()
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        let popover = try popover(of: delegate)
+        defer {
+            popover.performClose(nil)
+            delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+            app.appearance = previousAppearance
+        }
+
+        XCTAssertEqual(popover.appearance?.name, .aqua)
+        XCTAssertEqual(popover.contentSize, NSSize(width: 420, height: 500))
+
+        delegate.openSettings()
+        let controller = try XCTUnwrap(popover.contentViewController)
+        let root = controller.view
+        XCTAssertEqual(root.effectiveAppearance.name, .aqua)
+        XCTAssertEqual(app.effectiveAppearance.name, .darkAqua, "Fix must stay scoped to the popover")
+
+        let label = try XCTUnwrap(resolve(NSColor.labelColor, in: root.effectiveAppearance))
+        let raised = try XCTUnwrap(resolve(NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), in: root.effectiveAppearance))
+        let surface = try XCTUnwrap(resolve(NSColor(srgbRed: 0.957, green: 0.961, blue: 0.953, alpha: 1), in: root.effectiveAppearance))
+        XCTAssertGreaterThanOrEqual(contrast(label, over: raised), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(label, over: surface), 4.5)
+    }
+
+    private func resolve(_ color: NSColor, in appearance: NSAppearance) -> NSColor? {
+        var resolved: NSColor?
+        appearance.performAsCurrentDrawingAppearance {
+            resolved = color.usingColorSpace(.sRGB)
+        }
+        return resolved
+    }
+
+    private func contrast(_ foreground: NSColor, over background: NSColor) -> Double {
+        let alpha = foreground.alphaComponent
+        let red = foreground.redComponent * alpha + background.redComponent * (1 - alpha)
+        let green = foreground.greenComponent * alpha + background.greenComponent * (1 - alpha)
+        let blue = foreground.blueComponent * alpha + background.blueComponent * (1 - alpha)
+        func linear(_ component: Double) -> Double {
+            component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+        }
+        let foregroundLuminance = 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+        let backgroundLuminance = 0.2126 * linear(background.redComponent)
+            + 0.7152 * linear(background.greenComponent)
+            + 0.0722 * linear(background.blueComponent)
+        return (max(foregroundLuminance, backgroundLuminance) + 0.05)
+            / (min(foregroundLuminance, backgroundLuminance) + 0.05)
+    }
+
     // Inspect the actual native object without shipping a testing-only accessor.
     private func popover(of delegate: AppDelegate) throws -> NSPopover {
         try XCTUnwrap(Mirror(reflecting: delegate).children.first { $0.label == "popover" }?.value as? NSPopover)

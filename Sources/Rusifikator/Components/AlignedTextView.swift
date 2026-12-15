@@ -111,13 +111,13 @@ struct AlignedTextView: NSViewRepresentable {
     private func configureStaticProperties(_ container: AlignedTextContainer) {
         let textView = container.textView
         textView.isSelectable = true
-        textView.textColor = .labelColor
+        textView.textColor = NSColor(AppTheme.text)
         textView.font = .systemFont(ofSize: 13)
         textView.textContainerInset = NSSize(width: 10, height: 9)
         textView.textContainer?.lineFragmentPadding = 0
 
         container.placeholderLabel.font = .systemFont(ofSize: 13)
-        container.placeholderLabel.textColor = .secondaryLabelColor
+        container.placeholderLabel.textColor = NSColor(AppTheme.textSoft)
     }
 
     private func updateDynamicProperties(_ container: AlignedTextContainer) {

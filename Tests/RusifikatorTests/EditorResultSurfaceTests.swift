@@ -76,8 +76,135 @@ final class EditorResultSurfaceTests: XCTestCase {
         await history.flushPendingPersistence()
     }
 
+    func testEditorTextPlaceholderCaretAndSelectionMeetContrastInBothAppearances() async throws {
+        _ = NSApplication.shared
+        let credentials = ResultSurfaceCredentials()
+        let history = HistoryStore(persistence: ResultSurfaceHistory())
+        let defaultsName = "rusifikator-appearance-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        let settings = SettingsViewModel(
+            store: SettingsStore(defaults: defaults), credentials: credentials,
+            loginItem: LoginItemController(service: ResultSurfaceLoginItem())
+        )
+        await history.waitForInitialLoad()
+        await settings.waitForInitialLoad()
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            let editor = EditorViewModel(apiClient: ResultSurfaceAPI(), credentials: credentials, history: history)
+            let host = NSHostingView(rootView: EditorView(
+                editor: editor, history: history, settings: settings, openHistory: {}, openSettings: {}
+            ))
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
+                styleMask: .borderless,
+                backing: .buffered,
+                defer: false
+            )
+            window.appearance = NSAppearance(named: name)
+            window.contentView = host
+            defer {
+                window.contentView = nil
+                settings.beginShutdown()
+            }
+            host.layoutSubtreeIfNeeded()
+
+            let textView = try XCTUnwrap(textViews(in: host).first)
+            let placeholder = try XCTUnwrap(labels(in: host).first)
+            let appearance = textView.effectiveAppearance
+            XCTAssertEqual(appearance.name, name, "Fixture must exercise \(name.rawValue)")
+
+            let textColor = try resolve(textView.textColor, in: appearance)
+            let placeholderColor = try resolve(placeholder.textColor, in: appearance)
+            let caretColor = try resolve(textView.insertionPointColor, in: appearance)
+            let raised = try resolve(NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), in: appearance)
+            let surface = try resolve(NSColor(srgbRed: 0.957, green: 0.961, blue: 0.953, alpha: 1), in: appearance)
+
+            XCTAssertGreaterThanOrEqual(
+                contrast(textColor, over: raised), 4.5,
+                "Primary text must reach 4.5:1 on raised under \(name.rawValue): \(describe(textColor)) on \(describe(raised))"
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrast(textColor, over: surface), 4.5,
+                "Primary text must reach 4.5:1 on surface under \(name.rawValue): \(describe(textColor)) on \(describe(surface))"
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrast(placeholderColor, over: raised), 4.5,
+                "Placeholder must reach 4.5:1 on raised under \(name.rawValue): \(describe(placeholderColor))"
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrast(placeholderColor, over: surface), 4.5,
+                "Placeholder must reach 4.5:1 on surface under \(name.rawValue): \(describe(placeholderColor))"
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrast(caretColor, over: raised), 3.0,
+                "Caret must reach 3:1 on raised under \(name.rawValue): \(describe(caretColor))"
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrast(caretColor, over: surface), 3.0,
+                "Caret must reach 3:1 on surface under \(name.rawValue): \(describe(caretColor))"
+            )
+
+            let selectedForeground = try resolve(
+                textView.selectedTextAttributes[.foregroundColor] as? NSColor, in: appearance
+            )
+            let selectedBackground = try resolve(
+                textView.selectedTextAttributes[.backgroundColor] as? NSColor, in: appearance
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrast(selectedForeground, over: selectedBackground), 4.5,
+                "Selected text must reach 4.5:1 under \(name.rawValue): \(describe(selectedForeground)) on \(describe(selectedBackground))"
+            )
+        }
+    }
+
     private func textViews(in view: NSView) -> [NSTextView] {
         (view as? NSTextView).map { [$0] } ?? view.subviews.flatMap { textViews(in: $0) }
+    }
+
+    private func labels(in view: NSView) -> [PassthroughLabel] {
+        (view as? PassthroughLabel).map { [$0] } ?? view.subviews.flatMap { labels(in: $0) }
+    }
+
+    private func resolve(_ color: NSColor?, in appearance: NSAppearance) throws -> NSColor {
+        let color = try XCTUnwrap(color, "Expected a resolved color")
+        var resolved: NSColor?
+        appearance.performAsCurrentDrawingAppearance {
+            resolved = color.usingColorSpace(.sRGB)
+        }
+        return try XCTUnwrap(resolved, "Expected an sRGB color")
+    }
+
+    private func contrast(_ foreground: NSColor, over background: NSColor) -> Double {
+        let alpha = foreground.alphaComponent
+        let red = foreground.redComponent * alpha + background.redComponent * (1 - alpha)
+        let green = foreground.greenComponent * alpha + background.greenComponent * (1 - alpha)
+        let blue = foreground.blueComponent * alpha + background.blueComponent * (1 - alpha)
+        let foregroundLuminance = luminance(red: red, green: green, blue: blue)
+        let backgroundLuminance = luminance(
+            red: background.redComponent,
+            green: background.greenComponent,
+            blue: background.blueComponent
+        )
+        return (max(foregroundLuminance, backgroundLuminance) + 0.05)
+            / (min(foregroundLuminance, backgroundLuminance) + 0.05)
+    }
+
+    private func luminance(red: Double, green: Double, blue: Double) -> Double {
+        func linear(_ component: Double) -> Double {
+            component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+    }
+
+    private func describe(_ color: NSColor) -> String {
+        String(
+            format: "#%02X%02X%02X a=%.2f",
+            Int((color.redComponent * 255).rounded()),
+            Int((color.greenComponent * 255).rounded()),
+            Int((color.blueComponent * 255).rounded()),
+            color.alphaComponent
+        )
     }
 
     private func waitForText(_ text: String, in host: NSView) async throws -> NSTextView {

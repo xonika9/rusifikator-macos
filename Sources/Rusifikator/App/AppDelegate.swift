@@ -137,6 +137,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func configurePopover() {
+        // The popover draws fixed light surfaces, so its controls must resolve
+        // native colors against Aqua even when the system uses Dark Mode.
+        popover.appearance = NSAppearance(named: .aqua)
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
@@ -148,7 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func installPopoverContentIfNeeded() {
         guard popover.contentViewController == nil else { return }
-        popover.contentViewController = NSHostingController(
+        let controller = NSHostingController(
             rootView: PopoverRootView(
                 coordinator: coordinator,
                 editor: editor,
@@ -157,6 +160,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 updates: updates
             )
         )
+        controller.view.appearance = NSAppearance(named: .aqua)
+        popover.contentViewController = controller
     }
 
     private func scheduleUpdaterStartup() {
