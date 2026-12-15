@@ -52,36 +52,69 @@ final class LoginItemController {
 }
 
 @MainActor
-private final class MainAppLoginItemService: LoginItemServicing {
+protocol SystemLoginItemServicing: AnyObject {
+    var status: SMAppService.Status { get }
+    func register() throws
+    func unregister() throws
+}
+
+@MainActor
+private final class SystemLoginItemService: SystemLoginItemServicing {
     private let service = SMAppService.mainApp
+
+    var status: SMAppService.Status {
+        service.status
+    }
+
+    func register() throws {
+        try service.register()
+    }
+
+    func unregister() throws {
+        try service.unregister()
+    }
+}
+
+@MainActor
+final class MainAppLoginItemService: LoginItemServicing {
+    private let service: any SystemLoginItemServicing
     private let fallback: LaunchAgentLoginItemService?
 
-    init(
+    convenience init(
         bundle: Bundle = .main,
         fileManager: FileManager = .default
     ) {
-        guard let executableURL = bundle.executableURL,
-              bundle.bundleURL.standardizedFileURL.path.hasPrefix("/Applications/")
-        else {
+        let fallback: LaunchAgentLoginItemService?
+        if let executableURL = bundle.executableURL,
+           bundle.bundleURL.standardizedFileURL.path.hasPrefix("/Applications/") {
+            let identifier = bundle.bundleIdentifier ?? "dev.gotacat.Rusifikator"
+            let plistURL = fileManager.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+                .appendingPathComponent("\(identifier).plist")
+            fallback = LaunchAgentLoginItemService(
+                plistURL: plistURL,
+                executableURL: executableURL,
+                bundleIdentifier: identifier,
+                fileManager: fileManager
+            )
+        } else {
             fallback = nil
-            return
         }
-        let identifier = bundle.bundleIdentifier ?? "dev.gotacat.Rusifikator"
-        let plistURL = fileManager.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
-            .appendingPathComponent("\(identifier).plist")
-        fallback = LaunchAgentLoginItemService(
-            plistURL: plistURL,
-            executableURL: executableURL,
-            bundleIdentifier: identifier,
-            fileManager: fileManager
-        )
+        self.init(service: SystemLoginItemService(), fallback: fallback)
+    }
+
+    init(
+        service: any SystemLoginItemServicing,
+        fallback: LaunchAgentLoginItemService?
+    ) {
+        self.service = service
+        self.fallback = fallback
     }
 
     var status: LoginItemController.Status {
         switch service.status {
         case .notRegistered:
-            .disabled
+            fallback?.status == .enabled ? .enabled : .disabled
         case .enabled:
             .enabled
         case .requiresApproval:
@@ -105,9 +138,14 @@ private final class MainAppLoginItemService: LoginItemServicing {
     }
 
     func unregister() throws {
-        if service.status == .notFound {
+        switch service.status {
+        case .notFound, .notRegistered:
             try fallback?.unregister()
-        } else {
+        case .enabled, .requiresApproval:
+            try fallback?.unregister()
+            try service.unregister()
+        @unknown default:
+            try fallback?.unregister()
             try service.unregister()
         }
     }
@@ -138,20 +176,33 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
 
     var status: LoginItemController.Status {
         guard let data = try? Data(contentsOf: plistURL),
-              let plist = try? PropertyListSerialization.propertyList(
-                  from: data,
-                  format: nil
-              ) as? [String: Any],
-              plist["Label"] as? String == bundleIdentifier,
-              plist["ProgramArguments"] as? [String] == [executableURL.path],
-              plist["RunAtLoad"] as? Bool == true
+              isOwnedPlist(data)
         else {
             return .disabled
         }
         return .enabled
     }
 
+    private func isOwnedPlist(_ data: Data) -> Bool {
+        guard let plist = try? PropertyListSerialization.propertyList(
+            from: data,
+            format: nil
+        ) as? [String: Any] else {
+            return false
+        }
+        return plist["Label"] as? String == bundleIdentifier
+            && plist["ProgramArguments"] as? [String] == [executableURL.path]
+            && plist["RunAtLoad"] as? Bool == true
+    }
+
     func register() throws {
+        if fileManager.fileExists(atPath: plistURL.path) {
+            guard let data = try? Data(contentsOf: plistURL),
+                  isOwnedPlist(data)
+            else {
+                throw LoginItemError.foreignLaunchAgent
+            }
+        }
         let definition: [String: Any] = [
             "Label": bundleIdentifier,
             "ProgramArguments": [executableURL.path],
@@ -176,6 +227,11 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
     }
 
     func unregister() throws {
+        guard let data = try? Data(contentsOf: plistURL),
+              isOwnedPlist(data)
+        else {
+            return
+        }
         do {
             try fileManager.removeItem(at: plistURL)
         } catch let error as CocoaError where error.code == .fileNoSuchFile {
@@ -190,8 +246,14 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
 
 private enum LoginItemError: LocalizedError {
     case applicationMustBeInstalled
+    case foreignLaunchAgent
 
     var errorDescription: String? {
-        "Перемести Русификатор в папку «Программы» и открой его оттуда."
+        switch self {
+        case .applicationMustBeInstalled:
+            "Перемести Русификатор в папку «Программы» и открой его оттуда."
+        case .foreignLaunchAgent:
+            "Файл автозапуска уже занят другим приложением."
+        }
     }
 }
