@@ -302,7 +302,7 @@ final class APIClientTests: XCTestCase {
     func testRejectsAPIKeysWithInternalControlCharactersBeforeAnyRequest() async {
         let lock = NSLock()
         var requestCount = 0
-        let messages = LockedMessages()
+        let messages = LockedDiagnostics()
         URLProtocolStub.handler = { _ in
             lock.withLock { requestCount += 1 }
             return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
@@ -594,6 +594,56 @@ final class APIClientTests: XCTestCase {
             ),
             .clientTimeout(seconds: 90, requestCode: "A1B2C3D4")
         )
+    }
+
+    func testLoggedDurationsFollowManualNetworkClockForSuccessAndFailure() async throws {
+        let successClock = ManualNetworkClock()
+        let successLogs = LockedDiagnostics()
+        let successClient = OpenAICompatibleClient(
+            protocolClasses: [URLProtocolStub.self],
+            clock: successClock,
+            diagnosticSink: { successLogs.append($0) }
+        )
+        URLProtocolStub.handler = { _ in
+            successClock.advance(by: .milliseconds(1_250))
+            return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
+        }
+        let result = try await successClient.clean(
+            text: "TEXT",
+            baseURL: XCTUnwrap(URL(string: "https://example.com")),
+            model: "model",
+            apiKey: "key",
+            systemPrompt: "SYSTEM",
+            requestID: fixedRequestID
+        )
+        XCTAssertEqual(result, "Готово")
+        assertSingleTerminalOutcome(successLogs.events, expectedOutcome: .success, expectedDuration: 1_250)
+
+        let failureClock = ManualNetworkClock()
+        let failureLogs = LockedDiagnostics()
+        let failureClient = OpenAICompatibleClient(
+            protocolClasses: [URLProtocolStub.self],
+            clock: failureClock,
+            diagnosticSink: { failureLogs.append($0) }
+        )
+        URLProtocolStub.handler = { _ in
+            failureClock.advance(by: .seconds(3))
+            throw URLError(.timedOut)
+        }
+        do {
+            _ = try await failureClient.clean(
+                text: "TEXT",
+                baseURL: XCTUnwrap(URL(string: "https://example.com")),
+                model: "model",
+                apiKey: "key",
+                systemPrompt: "SYSTEM",
+                requestID: fixedRequestID
+            )
+            XCTFail("Expected timeout")
+        } catch {
+            XCTAssertEqual(error as? APIError, .networkTimeout(requestCode: "A1B2C3D4"))
+        }
+        assertSingleTerminalOutcome(failureLogs.events, expectedOutcome: .networkTimeout, expectedDuration: 3_000)
     }
 
     func testNetworkDiagnosticsExposeRawFailureWithoutRequestSecretsOrContent() async throws {
@@ -1005,7 +1055,7 @@ final class APIClientTests: XCTestCase {
             for (name, attack) in attacks {
                 let lock = NSLock()
                 var requestedURLs: [URL] = []
-                let previews = LockedMessages()
+                let previews = LockedDiagnostics()
                 URLProtocolStub.handler = { request in
                     let url = try XCTUnwrap(request.url)
                     lock.withLock {
@@ -1221,7 +1271,7 @@ final class APIClientTests: XCTestCase {
 
 
     func testStreamedAttemptPublishesRawTextAndNormalizesOnlyConfirmedFinal() async throws {
-        let previews = LockedMessages()
+        let previews = LockedDiagnostics()
         let calls = NSLock()
         var count = 0
         let body = #"data: {"choices":[{"index":0,"delta":{"content":"  \"Привет 👋\n"}}]}"# + "\n\n"
@@ -1239,7 +1289,7 @@ final class APIClientTests: XCTestCase {
     }
 
     func testStreamingModeAcceptsSameAttemptJSONWithoutPreviewOrSecondPOST() async throws {
-        let previews = LockedMessages()
+        let previews = LockedDiagnostics()
         let lock = NSLock()
         var count = 0
         URLProtocolStub.handler = { _ in
@@ -1296,7 +1346,7 @@ final class APIClientTests: XCTestCase {
 
     func testConfirmedMarkersStillRequireSuccessfulTransportAndTLSAfterBytesNeverRetries() async {
         for code in [URLError.Code.secureConnectionFailed, .networkConnectionLost] {
-            let previews = LockedMessages()
+            let previews = LockedDiagnostics()
             let fragmentReceived = DispatchSemaphore(value: 0)
             let lock = NSLock()
             var count = 0
@@ -1337,6 +1387,7 @@ final class APIClientTests: XCTestCase {
     private func assertSingleTerminalOutcome(
         _ events: [NetworkDiagnosticEvent],
         expectedOutcome: NetworkDiagnosticOutcome,
+        expectedDuration: Int? = nil,
         expectedRequestCode: String = "A1B2C3D4",
         file: StaticString = #filePath,
         line: UInt = #line
@@ -1357,6 +1408,9 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(terminal.0, expectedRequestCode, file: file, line: line)
         XCTAssertEqual(terminal.1, expectedOutcome, file: file, line: line)
         XCTAssertGreaterThanOrEqual(terminal.2, 0, file: file, line: line)
+        if let expectedDuration {
+            XCTAssertEqual(terminal.2, expectedDuration, file: file, line: line)
+        }
         let prefix = "Request \(expectedRequestCode) finished; outcome=\(expectedOutcome.label); duration="
         XCTAssertTrue(terminal.3.hasPrefix(prefix), terminal.3, file: file, line: line)
         XCTAssertTrue(terminal.3.hasSuffix("ms"), terminal.3, file: file, line: line)
@@ -1566,21 +1620,6 @@ private final class LockedDiagnostics: @unchecked Sendable {
     func append(_ event: NetworkDiagnosticEvent) {
         lock.withLock {
             storage.append(event)
-        }
-    }
-}
-
-private final class LockedMessages: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [String] = []
-
-    var values: [String] {
-        lock.withLock { storage }
-    }
-
-    func append(_ message: String) {
-        lock.withLock {
-            storage.append(message)
         }
     }
 }

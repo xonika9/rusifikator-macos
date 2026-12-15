@@ -104,7 +104,7 @@ struct OpenAICompatibleClient: Sendable {
             throw APIError.invalidURL
         }
         let requestCode = Self.requestCode(for: requestID)
-        let startedAt = Date()
+        let startedAt = clock.now
         diagnosticSink(
             .started(
                 requestCode: requestCode,
@@ -136,7 +136,7 @@ struct OpenAICompatibleClient: Sendable {
                 if error.code == .timedOut {
                     throw Self.apiError(
                         for: error,
-                        elapsedSeconds: Date().timeIntervalSince(startedAt),
+                        elapsedSeconds: Self.elapsedSeconds(from: startedAt, to: clock.now),
                         timeoutSeconds: Int(timeoutInterval),
                         requestCode: requestCode
                     )
@@ -186,9 +186,9 @@ struct OpenAICompatibleClient: Sendable {
     private func emitOutcome(
         _ outcome: NetworkDiagnosticOutcome,
         requestCode: String,
-        startedAt: Date
+        startedAt: ContinuousClock.Instant
     ) {
-        let elapsedMilliseconds = max(0, Int(Date().timeIntervalSince(startedAt) * 1_000))
+        let elapsedMilliseconds = Self.elapsedMilliseconds(from: startedAt, to: clock.now)
         diagnosticSink(
             .finished(
                 requestCode: requestCode,
@@ -202,13 +202,13 @@ struct OpenAICompatibleClient: Sendable {
         _ request: URLRequest,
         allowedOrigin: ProviderOrigin,
         requestCode: String,
-        startedAt: Date,
+        startedAt: ContinuousClock.Instant,
         timeoutInterval: TimeInterval,
         partialPreviewEnabled: Bool,
         onPreview: @escaping @Sendable (String) -> Void
     ) async throws -> ResponseBody {
         let clock = self.clock
-        let deadline = clock.now.advanced(by: .seconds(timeoutInterval))
+        let deadline = startedAt.advanced(by: .seconds(timeoutInterval))
         return try await withThrowingTaskGroup(of: ResponseBody.self) { group in
             group.addTask {
                 try await clock.sleep(until: deadline)
@@ -219,6 +219,17 @@ struct OpenAICompatibleClient: Sendable {
                 while true {
                     try Task.checkCancellation()
                     let lease = try await sessionOwner.acquire(origin: allowedOrigin, timeout: timeoutInterval)
+                    if Task.isCancelled {
+                        lease.release()
+                        throw CancellationError()
+                    }
+                    guard clock.now < deadline else {
+                        lease.release()
+                        throw APIError.clientTimeout(
+                            seconds: Int(timeoutInterval),
+                            requestCode: requestCode
+                        )
+                    }
                     let transfer = StreamingRequest(
                         request: request,
                         maximumBytes: Self.maximumResponseBytes,
@@ -226,6 +237,7 @@ struct OpenAICompatibleClient: Sendable {
                         requestCode: requestCode,
                         timeoutSeconds: Int(timeoutInterval),
                         startedAt: startedAt,
+                        clock: clock,
                         diagnosticSink: diagnosticSink,
                         partialPreviewEnabled: partialPreviewEnabled,
                         onPreview: onPreview
@@ -241,9 +253,7 @@ struct OpenAICompatibleClient: Sendable {
                         guard canRetrySecureConnectionFailure else {
                             throw error
                         }
-                        let remaining = clock.now.duration(to: deadline)
-                        let remainingSeconds = TimeInterval(remaining.components.seconds)
-                            + TimeInterval(remaining.components.attoseconds) / 1e18
+                        let remainingSeconds = Self.elapsedSeconds(from: clock.now, to: deadline)
                         guard Self.retryTimeout(
                             totalTimeout: remainingSeconds,
                             elapsed: 0,
@@ -263,6 +273,22 @@ struct OpenAICompatibleClient: Sendable {
             defer { group.cancelAll() }
             return try await group.next()!
         }
+    }
+
+    static func elapsedSeconds(
+        from start: ContinuousClock.Instant,
+        to end: ContinuousClock.Instant
+    ) -> TimeInterval {
+        let duration = start.duration(to: end)
+        return TimeInterval(duration.components.seconds)
+            + TimeInterval(duration.components.attoseconds) / 1e18
+    }
+
+    static func elapsedMilliseconds(
+        from start: ContinuousClock.Instant,
+        to end: ContinuousClock.Instant
+    ) -> Int {
+        Int(elapsedSeconds(from: start, to: end) * 1_000)
     }
 
     static func retryTimeout(
@@ -417,7 +443,8 @@ private final class StreamingRequest: NSObject, @unchecked Sendable {
     private let allowedOrigin: ProviderOrigin
     private let requestCode: String
     private let timeoutSeconds: Int
-    private let startedAt: Date
+    private let startedAt: ContinuousClock.Instant
+    private let clock: any NetworkClock
     private let diagnosticSink: @Sendable (NetworkDiagnosticEvent) -> Void
     private let lock = NSLock()
 
@@ -441,7 +468,8 @@ private final class StreamingRequest: NSObject, @unchecked Sendable {
         allowedOrigin: ProviderOrigin,
         requestCode: String,
         timeoutSeconds: Int,
-        startedAt: Date,
+        startedAt: ContinuousClock.Instant,
+        clock: any NetworkClock,
         diagnosticSink: @escaping @Sendable (NetworkDiagnosticEvent) -> Void,
         partialPreviewEnabled: Bool,
         onPreview: @escaping @Sendable (String) -> Void
@@ -454,6 +482,7 @@ private final class StreamingRequest: NSObject, @unchecked Sendable {
         self.requestCode = requestCode
         self.timeoutSeconds = timeoutSeconds
         self.startedAt = startedAt
+        self.clock = clock
         self.diagnosticSink = diagnosticSink
     }
 
@@ -720,7 +749,10 @@ extension StreamingRequest: URLSessionTaskDelegate {
                     .failure(
                         OpenAICompatibleClient.apiError(
                             for: urlError,
-                            elapsedSeconds: Date().timeIntervalSince(startedAt),
+                            elapsedSeconds: OpenAICompatibleClient.elapsedSeconds(
+                                from: startedAt,
+                                to: clock.now
+                            ),
                             timeoutSeconds: timeoutSeconds,
                             requestCode: requestCode
                         )

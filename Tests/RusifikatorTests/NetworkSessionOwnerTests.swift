@@ -249,6 +249,153 @@ final class NetworkSessionOwnerTests: XCTestCase {
         await owner.drain()
     }
 
+    func testSlotOpeningAtOrAfterDeadlineReleasesLeaseWithoutDispatchOrDrainLeak() async throws {
+        for extraSeconds in [0, 1] {
+            let owner = NetworkSessionOwner(protocolClasses: [ControlledNetworkProtocol.self])
+            var leases: [NetworkSessionOwner.Lease] = []
+            for host in ["one", "two", "three", "four"] {
+                leases.append(try await owner.acquire(origin: origin("https://\(host).invalid"), timeout: 90))
+            }
+            let clock = ManualNetworkClock()
+            let timerStarted = expectation(description: "Logical deadline installed")
+            clock.onSleep = { timerStarted.fulfill() }
+            ControlledNetworkProtocol.prepare { _ in
+                XCTFail("Admission after deadline must not issue a POST")
+                ControlledNetworkProtocol.fail(
+                    authorization: "Bearer synthetic",
+                    error: URLError(.badServerResponse)
+                )
+            }
+            let client = OpenAICompatibleClient(sessionOwner: owner, clock: clock, diagnosticSink: { _ in })
+            let id = UUID(uuidString: "A1B2C3D4-1111-2222-3333-444455556666")!
+            let task = Task {
+                try await client.clean(
+                    text: "A",
+                    baseURL: URL(string: "https://synthetic.invalid")!,
+                    model: "model",
+                    apiKey: "synthetic",
+                    systemPrompt: "SYSTEM",
+                    requestID: id
+                )
+            }
+            await fulfillment(of: [timerStarted], timeout: 2)
+            clock.advance(by: .seconds(90 + extraSeconds), firingSleepers: false)
+            leases.removeLast().release()
+            do {
+                _ = try await task.value
+                XCTFail("Admission at or after the deadline must time out")
+            } catch {
+                XCTAssertEqual(
+                    error as? APIError,
+                    .clientTimeout(seconds: 90, requestCode: "A1B2C3D4")
+                )
+            }
+            leases.forEach { $0.release() }
+            XCTAssertEqual(ControlledNetworkProtocol.requests.count, 0)
+            owner.close()
+            await owner.drain()
+            ControlledNetworkProtocol.reset()
+        }
+    }
+
+    func testSystemTimeoutClassificationUsesMonotonicClockAtBothThresholds() async throws {
+        for elapsedSeconds in [28, 88] {
+            let connectionCheck = elapsedSeconds == 28
+            let error = try await systemTimeoutError(
+                elapsedSeconds: elapsedSeconds,
+                connectionCheck: connectionCheck
+            )
+            if connectionCheck {
+                guard case let .networkTimeout(requestCode) = error else {
+                    XCTFail("Expected network timeout, got \(error)")
+                    continue
+                }
+                XCTAssertEqual(requestCode.count, 8)
+            } else {
+                XCTAssertEqual(
+                    error,
+                    .networkTimeout(requestCode: "A1B2C3D4")
+                )
+            }
+        }
+        for elapsedSeconds in [29, 89] {
+            let connectionCheck = elapsedSeconds == 29
+            let error = try await systemTimeoutError(
+                elapsedSeconds: elapsedSeconds,
+                connectionCheck: connectionCheck
+            )
+            if connectionCheck {
+                guard case let .clientTimeout(seconds, requestCode) = error else {
+                    XCTFail("Expected client timeout, got \(error)")
+                    continue
+                }
+                XCTAssertEqual(seconds, 30)
+                XCTAssertEqual(requestCode.count, 8)
+            } else {
+                XCTAssertEqual(
+                    error,
+                    .clientTimeout(seconds: 90, requestCode: "A1B2C3D4")
+                )
+            }
+        }
+    }
+
+    private func systemTimeoutError(
+        elapsedSeconds: Int,
+        connectionCheck: Bool
+    ) async throws -> APIError {
+        let owner = NetworkSessionOwner(protocolClasses: [ControlledNetworkProtocol.self])
+        let clock = ManualNetworkClock()
+        let started = expectation(description: "POST delivered")
+        ControlledNetworkProtocol.prepare { _ in started.fulfill() }
+        let client = OpenAICompatibleClient(sessionOwner: owner, clock: clock, diagnosticSink: { _ in })
+        let task: Task<String, any Error>
+        if connectionCheck {
+            task = Task {
+                try await client.checkConnection(
+                    baseURL: URL(string: "https://synthetic.invalid")!,
+                    model: "model",
+                    apiKey: "synthetic",
+                    systemPrompt: "SYSTEM"
+                )
+                return ""
+            }
+        } else {
+            let id = UUID(uuidString: "A1B2C3D4-1111-2222-3333-444455556666")!
+            task = Task {
+                try await client.clean(
+                    text: "A",
+                    baseURL: URL(string: "https://synthetic.invalid")!,
+                    model: "model",
+                    apiKey: "synthetic",
+                    systemPrompt: "SYSTEM",
+                    requestID: id
+                )
+            }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        clock.advance(by: .seconds(elapsedSeconds))
+        ControlledNetworkProtocol.fail(
+            authorization: "Bearer synthetic",
+            error: URLError(.timedOut)
+        )
+        var caught: (any Error)?
+        do {
+            _ = try await task.value
+            XCTFail("Expected system timeout")
+        } catch {
+            caught = error
+        }
+        owner.close()
+        await owner.drain()
+        ControlledNetworkProtocol.reset()
+        guard let apiError = caught as? APIError else {
+            XCTFail("Unexpected error: \(String(describing: caught))")
+            throw caught ?? APIError.transport(requestCode: "")
+        }
+        return apiError
+    }
+
     func testFragmentsDoNotRestartAbsoluteDeadline() async throws {
         let owner = NetworkSessionOwner(protocolClasses: [ControlledNetworkProtocol.self])
         let clock = ManualNetworkClock()
@@ -740,7 +887,11 @@ final class ManualNetworkClock: NetworkClock, @unchecked Sendable {
             sleeper?.continuation.resume(throwing: CancellationError())
         }
     }
-    func advance(by duration: Duration) {
+    func advance(by duration: Duration, firingSleepers: Bool = true) {
+        guard firingSleepers else {
+            lock.withLock { instant = instant.advanced(by: duration) }
+            return
+        }
         let ready = lock.withLock {
             instant = instant.advanced(by: duration)
             let ready = sleepers.filter { $0.value.deadline <= instant }
