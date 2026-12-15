@@ -80,8 +80,41 @@ final class AsyncCredentialStoreTests: XCTestCase {
         try await write.value
         await flush.value
         XCTAssertTrue(finished)
-        XCTAssertEqual(backend.values.withLock { $0["key"] }, Data("saved".utf8))
         XCTAssertEqual(backend.values.withLock { $0["origin"] }, Data(original.absoluteString.utf8))
+        let fresh = KeychainCredentialStore(
+            service: "synthetic",
+            apiKeyAccount: "key",
+            originAccount: "origin",
+            backend: backend
+        )
+        XCTAssertEqual(try fresh.apiKey(for: original), "saved")
+    }
+
+    func testFailedRollbackAfterOriginFailureLeavesNoCrossOriginKey() async throws {
+        let backend = ControlledKeychainBackend(
+            failOrigin: true,
+            failKeyAfterOriginFailure: true
+        )
+        backend.seed(key: "old", origin: original.absoluteString)
+        let owner = makeOwner(backend)
+        do {
+            try await owner.saveAPIKey("new", for: replacement)
+            XCTFail("Expected injected origin failure")
+        } catch {
+            XCTAssertEqual(error as? ControlledKeychainBackend.Failure, .injected)
+        }
+
+        let fresh = KeychainCredentialStore(
+            service: "synthetic",
+            apiKeyAccount: "key",
+            originAccount: "origin",
+            backend: backend
+        )
+        for url in [original, replacement] {
+            XCTAssertThrowsError(try fresh.apiKey(for: url)) { error in
+                XCTAssertEqual(error as? CredentialStoreError, .providerOriginMismatch)
+            }
+        }
     }
 
     func testFreshReadAfterReplacementAndDelete() async throws {
@@ -147,12 +180,20 @@ private final class ControlledKeychainBackend: KeychainBackend, Sendable {
     private let readGate: CredentialBackendGate?
     private let originGate: CredentialBackendGate?
     private let failOrigin: Mutex<Bool>
+    private let failKeyAfterOriginFailure: Bool
+    private let failNextKeyUpsert = Mutex(false)
     private let gatedOrigin = Mutex(false)
 
-    init(readGate: CredentialBackendGate? = nil, originGate: CredentialBackendGate? = nil, failOrigin: Bool = false) {
+    init(
+        readGate: CredentialBackendGate? = nil,
+        originGate: CredentialBackendGate? = nil,
+        failOrigin: Bool = false,
+        failKeyAfterOriginFailure: Bool = false
+    ) {
         self.readGate = readGate
         self.originGate = originGate
         self.failOrigin = Mutex(failOrigin)
+        self.failKeyAfterOriginFailure = failKeyAfterOriginFailure
     }
 
     func seed(key: String, origin: String) {
@@ -168,11 +209,24 @@ private final class ControlledKeychainBackend: KeychainBackend, Sendable {
 
     func upsert(_ data: Data, service: String, account: String) throws {
         writes.withLock { $0 += 1 }
+        if account == "key" {
+            let fail = failNextKeyUpsert.withLock { value in
+                let fail = value
+                value = false
+                return fail
+            }
+            if fail { throw Failure.injected }
+        }
         if account == "origin" {
             let first = gatedOrigin.withLock { let first = !$0; $0 = true; return first }
             if first { originGate?.block() }
             let fail = failOrigin.withLock { let fail = $0; $0 = false; return fail }
-            if fail { throw Failure.injected }
+            if fail {
+                if failKeyAfterOriginFailure {
+                    failNextKeyUpsert.withLock { $0 = true }
+                }
+                throw Failure.injected
+            }
         }
         values.withLock { $0[account] = data }
     }

@@ -90,6 +90,88 @@ final class CredentialStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.apiKey(for: replacementURL)) { error in
             XCTAssertEqual(error as? CredentialStoreError, .providerOriginMismatch)
         }
+
+        let fresh = KeychainCredentialStore(
+            service: "test-service",
+            apiKeyAccount: "test-key",
+            originAccount: "test-origin",
+            backend: backend
+        )
+        XCTAssertEqual(try fresh.apiKey(for: previousURL), "previous-secret")
+    }
+
+    func testDoubleWriteFailureNeverReturnsCrossOriginKeyAtAnyStep() throws {
+        let backend = FailingKeychainBackend()
+        let previousURL = try XCTUnwrap(URL(string: "https://trusted.example/v1"))
+        let replacementURL = try XCTUnwrap(URL(string: "https://replacement.example/v1"))
+        let store = makeStore(backend)
+        try store.saveAPIKey("previous-secret", for: previousURL)
+        backend.resetSnapshots()
+
+        backend.failUpserts(for: ["test-origin", "test-key"])
+
+        XCTAssertThrowsError(
+            try store.saveAPIKey("replacement-secret", for: replacementURL)
+        )
+        XCTAssertFalse(backend.snapshots.isEmpty)
+
+        for (index, snapshot) in backend.snapshots.enumerated() {
+            let fresh = makeStore(FailingKeychainBackend(values: snapshot))
+            assertOnlyConsistentKey(
+                fresh,
+                previousURL: previousURL,
+                replacementURL: replacementURL,
+                context: "snapshot \(index)"
+            )
+        }
+
+        let finalStore = makeStore(FailingKeychainBackend(values: backend.snapshot))
+        XCTAssertThrowsError(try finalStore.apiKey(for: previousURL)) { error in
+            XCTAssertEqual(error as? CredentialStoreError, .providerOriginMismatch)
+        }
+        XCTAssertThrowsError(try finalStore.apiKey(for: replacementURL)) { error in
+            XCTAssertEqual(error as? CredentialStoreError, .providerOriginMismatch)
+        }
+    }
+
+    func testLegacyRawKeyAndOriginPairRemainsReadable() throws {
+        let backend = FailingKeychainBackend()
+        let providerURL = try XCTUnwrap(URL(string: "https://legacy.example/v1"))
+        backend.seed(
+            "legacy-secret",
+            account: "test-key",
+            service: "test-service"
+        )
+        backend.seed(
+            "https://legacy.example",
+            account: "test-origin",
+            service: "test-service"
+        )
+
+        XCTAssertEqual(try makeStore(backend).apiKey(for: providerURL), "legacy-secret")
+    }
+
+    private func makeStore(_ backend: FailingKeychainBackend) -> KeychainCredentialStore {
+        KeychainCredentialStore(
+            service: "test-service",
+            apiKeyAccount: "test-key",
+            originAccount: "test-origin",
+            backend: backend
+        )
+    }
+
+    private func assertOnlyConsistentKey(
+        _ store: KeychainCredentialStore,
+        previousURL: URL,
+        replacementURL: URL,
+        context: String
+    ) {
+        if let key = try? store.apiKey(for: previousURL) {
+            XCTAssertEqual(key, "previous-secret", context)
+        }
+        if let key = try? store.apiKey(for: replacementURL) {
+            XCTAssertEqual(key, "replacement-secret", context)
+        }
     }
 }
 
@@ -98,11 +180,31 @@ private final class FailingKeychainBackend: KeychainBackend {
         case injected
     }
 
-    private var values: [String: Data] = [:]
-    private var failingAccount: String?
+    private var values: [String: Data]
+    private var failingUpserts: [String] = []
+    private var recordedSnapshots: [[String: Data]] = []
+
+    init(values: [String: Data] = [:]) {
+        self.values = values
+    }
+
+    var snapshot: [String: Data] { values }
+    var snapshots: [[String: Data]] { recordedSnapshots }
+
+    func resetSnapshots() {
+        recordedSnapshots = []
+    }
+
+    func seed(_ value: String, account: String, service: String) {
+        values[key(service: service, account: account)] = Data(value.utf8)
+    }
 
     func failNextUpsert(for account: String) {
-        failingAccount = account
+        failingUpserts.append(account)
+    }
+
+    func failUpserts(for accounts: [String]) {
+        failingUpserts.append(contentsOf: accounts)
     }
 
     func readValue(service: String, account: String) throws -> Data? {
@@ -110,15 +212,19 @@ private final class FailingKeychainBackend: KeychainBackend {
     }
 
     func upsert(_ data: Data, service: String, account: String) throws {
-        if failingAccount == account {
-            failingAccount = nil
+        recordedSnapshots.append(values)
+        if failingUpserts.first == account {
+            failingUpserts.removeFirst()
             throw Failure.injected
         }
         values[key(service: service, account: account)] = data
+        recordedSnapshots.append(values)
     }
 
     func deleteValue(service: String, account: String) throws {
+        recordedSnapshots.append(values)
         values.removeValue(forKey: key(service: service, account: account))
+        recordedSnapshots.append(values)
     }
 
     private func key(service: String, account: String) -> String {

@@ -99,6 +99,13 @@ struct KeychainCredentialStore: CredentialStore {
     static let defaultAPIKeyAccount = "provider-api-key"
     static let defaultOriginAccount = "provider-origin"
 
+    private struct BoundAPIKey: Codable {
+        let origin: String
+        let apiKey: String
+    }
+
+    private static let boundKeyMarker = Data("rusifikator.bound-key.v1\n".utf8)
+
     private let service: String
     private let apiKeyAccount: String
     private let originAccount: String
@@ -122,7 +129,10 @@ struct KeychainCredentialStore: CredentialStore {
         let previousOrigin = try readValue(account: originAccount)
 
         do {
-            try upsert(Data(apiKey.utf8), account: apiKeyAccount)
+            try upsert(
+                encodeBoundAPIKey(apiKey, origin: origin),
+                account: apiKeyAccount
+            )
             try upsert(Data(origin.utf8), account: originAccount)
         } catch let saveError {
             do {
@@ -148,6 +158,16 @@ struct KeychainCredentialStore: CredentialStore {
             savedOrigin == requestedOrigin
         else {
             throw CredentialStoreError.providerOriginMismatch
+        }
+        if keyData.starts(with: Self.boundKeyMarker) {
+            let payload = keyData.dropFirst(Self.boundKeyMarker.count)
+            guard let bound = try? JSONDecoder().decode(BoundAPIKey.self, from: Data(payload)) else {
+                throw CredentialStoreError.keychainFailure(errSecDecode)
+            }
+            guard bound.origin == requestedOrigin else {
+                throw CredentialStoreError.providerOriginMismatch
+            }
+            return bound.apiKey
         }
         guard let apiKey = String(data: keyData, encoding: .utf8) else {
             throw CredentialStoreError.keychainFailure(errSecDecode)
@@ -179,6 +199,17 @@ struct KeychainCredentialStore: CredentialStore {
             return try ProviderOrigin.canonicalString(for: url)
         } catch {
             throw CredentialStoreError.invalidProviderOrigin
+        }
+    }
+
+    private func encodeBoundAPIKey(_ apiKey: String, origin: String) throws -> Data {
+        do {
+            let payload = try JSONEncoder().encode(
+                BoundAPIKey(origin: origin, apiKey: apiKey)
+            )
+            return Self.boundKeyMarker + payload
+        } catch {
+            throw CredentialStoreError.keychainFailure(errSecDecode)
         }
     }
 
