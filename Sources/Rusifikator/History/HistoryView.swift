@@ -1,4 +1,64 @@
+import Observation
 import SwiftUI
+
+@Observable
+@MainActor
+final class HistoryCopyConfirmation {
+    private(set) var copiedEntryID: HistoryEntry.ID?
+
+    @ObservationIgnored
+    private let clipboard: any ClipboardService
+
+    @ObservationIgnored
+    private let clock: any NetworkClock
+
+    @ObservationIgnored
+    private var confirmationTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var confirmationToken: UUID?
+
+    init(
+        clipboard: any ClipboardService = SystemClipboardService(),
+        clock: any NetworkClock = ContinuousNetworkClock()
+    ) {
+        self.clipboard = clipboard
+        self.clock = clock
+    }
+
+    @discardableResult
+    func copy(_ entry: HistoryEntry) -> Bool {
+        guard clipboard.copy(entry.result) else {
+            clear()
+            return false
+        }
+        copiedEntryID = entry.id
+        confirmationTask?.cancel()
+        let token = UUID()
+        confirmationToken = token
+        let deadline = clock.now.advanced(by: .seconds(1.5))
+        confirmationTask = Task { [weak self, clock] in
+            try? await clock.sleep(until: deadline)
+            guard !Task.isCancelled else {
+                return
+            }
+            guard let self, self.confirmationToken == token else {
+                return
+            }
+            self.copiedEntryID = nil
+            self.confirmationToken = nil
+            self.confirmationTask = nil
+        }
+        return true
+    }
+
+    func clear() {
+        confirmationTask?.cancel()
+        confirmationTask = nil
+        confirmationToken = nil
+        copiedEntryID = nil
+    }
+}
 
 struct HistoryView: View {
     private static let previewLineLimit = 3
@@ -23,8 +83,22 @@ struct HistoryView: View {
 
     @State private var clearConfirmationVisible = false
     @State private var clearErrorVisible = false
-    @State private var copiedEntryID: HistoryEntry.ID?
-    @State private var copyConfirmationTask: Task<Void, Never>?
+    @State private var copyConfirmation: HistoryCopyConfirmation
+
+    init(
+        history: HistoryStore,
+        close: @escaping () -> Void,
+        openEntry: @escaping (HistoryEntry.ID) -> Void,
+        clipboard: any ClipboardService = SystemClipboardService(),
+        clock: any NetworkClock = ContinuousNetworkClock()
+    ) {
+        self.history = history
+        self.close = close
+        self.openEntry = openEntry
+        _copyConfirmation = State(
+            initialValue: HistoryCopyConfirmation(clipboard: clipboard, clock: clock)
+        )
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -60,7 +134,7 @@ struct HistoryView: View {
         }
         .background(AppTheme.window)
         .onDisappear {
-            copyConfirmationTask?.cancel()
+            copyConfirmation.clear()
         }
         .confirmationDialog(
             "Очистить всю историю?",
@@ -228,7 +302,7 @@ struct HistoryView: View {
 
     private func copyButton(for entry: HistoryEntry) -> some View {
         CopyTextButton(
-            isConfirming: copiedEntryID == entry.id,
+            isConfirming: copyConfirmation.copiedEntryID == entry.id,
             surface: AppTheme.raised
         ) {
             copy(entry)
@@ -237,16 +311,7 @@ struct HistoryView: View {
     }
 
     private func copy(_ entry: HistoryEntry) {
-        SystemClipboardService().copy(entry.result)
-        copiedEntryID = entry.id
-        copyConfirmationTask?.cancel()
-        copyConfirmationTask = Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else {
-                return
-            }
-            copiedEntryID = nil
-        }
+        copyConfirmation.copy(entry)
     }
 
     private func accessibilityPreview(for entry: HistoryEntry) -> String {
@@ -268,8 +333,20 @@ struct HistoryDetailView: View {
     let entry: HistoryEntry
     let close: () -> Void
 
-    @State private var copied = false
-    @State private var copyConfirmationTask: Task<Void, Never>?
+    @State private var copyConfirmation: HistoryCopyConfirmation
+
+    init(
+        entry: HistoryEntry,
+        close: @escaping () -> Void,
+        clipboard: any ClipboardService = SystemClipboardService(),
+        clock: any NetworkClock = ContinuousNetworkClock()
+    ) {
+        self.entry = entry
+        self.close = close
+        _copyConfirmation = State(
+            initialValue: HistoryCopyConfirmation(clipboard: clipboard, clock: clock)
+        )
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -299,7 +376,7 @@ struct HistoryDetailView: View {
         }
         .background(AppTheme.window)
         .onDisappear {
-            copyConfirmationTask?.cancel()
+            copyConfirmation.clear()
         }
     }
 
@@ -356,7 +433,7 @@ struct HistoryDetailView: View {
         )
         .overlay(alignment: .topTrailing) {
             CopyTextButton(
-                isConfirming: copied,
+                isConfirming: copyConfirmation.copiedEntryID == entry.id,
                 surface: AppTheme.surface,
                 action: copy
             )
@@ -371,16 +448,7 @@ struct HistoryDetailView: View {
     }
 
     private func copy() {
-        SystemClipboardService().copy(entry.result)
-        copied = true
-        copyConfirmationTask?.cancel()
-        copyConfirmationTask = Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else {
-                return
-            }
-            copied = false
-        }
+        copyConfirmation.copy(entry)
     }
 
     private static let dateFormatter: DateFormatter = {

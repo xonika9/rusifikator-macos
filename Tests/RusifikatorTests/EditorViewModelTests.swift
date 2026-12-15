@@ -1006,9 +1006,12 @@ private final class LockedRequestCounter: @unchecked Sendable {
 @MainActor
 private final class ClipboardSpy: ClipboardService {
     private(set) var copiedValues: [String] = []
+    var succeeds = true
 
-    func copy(_ string: String) {
+    @discardableResult
+    func copy(_ string: String) -> Bool {
         copiedValues.append(string)
+        return succeeds
     }
 }
 

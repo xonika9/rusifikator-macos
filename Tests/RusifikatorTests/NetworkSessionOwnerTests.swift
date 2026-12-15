@@ -990,5 +990,8 @@ private struct StreamCredentials: AsyncCredentialStoring {
     func deleteAPIKey(operation: CredentialWriteOperation) async throws {}
 }
 @MainActor private struct StreamClipboard: ClipboardService {
-    func copy(_ string: String) { XCTFail("Shutdown must not copy a result") }
+    func copy(_ string: String) -> Bool {
+        XCTFail("Shutdown must not copy a result")
+        return false
+    }
 }

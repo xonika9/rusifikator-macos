@@ -257,7 +257,12 @@ private struct ResultSurfaceHistory: HistoryPersisting {
 }
 @MainActor private final class ResultSurfaceClipboard: ClipboardService {
     var values: [String] = []
-    func copy(_ text: String) { values.append(text) }
+    var succeeds = true
+    @discardableResult
+    func copy(_ text: String) -> Bool {
+        values.append(text)
+        return succeeds
+    }
 }
 @MainActor private final class ResultSurfaceLoginItem: LoginItemServicing {
     var status: LoginItemController.Status { .unavailable }

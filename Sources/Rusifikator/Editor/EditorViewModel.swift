@@ -107,6 +107,9 @@ final class EditorViewModel {
     private let now: @Sendable () -> Date
 
     @ObservationIgnored
+    private let clock: any NetworkClock
+
+    @ObservationIgnored
     private var hiddenSince: Date?
 
     @ObservationIgnored
@@ -121,13 +124,15 @@ final class EditorViewModel {
         credentials: any AsyncCredentialStoring = AsyncCredentialStore(),
         clipboard: any ClipboardService = SystemClipboardService(),
         history: (any HistoryRecording)? = nil,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        clock: any NetworkClock = ContinuousNetworkClock()
     ) {
         self.credentials = credentials
         self.apiClient = apiClient
         self.clipboard = clipboard
         self.history = history
         self.now = now
+        self.clock = clock
     }
 
     var canSubmit: Bool {
@@ -284,14 +289,18 @@ final class EditorViewModel {
             return
         }
 
-        clipboard.copy(result)
+        guard clipboard.copy(result) else {
+            hideCopyConfirmation()
+            return
+        }
         copyConfirmationTask?.cancel()
         let confirmationID = UUID()
         copyConfirmationID = confirmationID
         copiedConfirmationVisible = true
+        let deadline = clock.now.advanced(by: .seconds(1.5))
 
-        copyConfirmationTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1.5))
+        copyConfirmationTask = Task { [weak self, clock] in
+            try? await clock.sleep(until: deadline)
             guard !Task.isCancelled else {
                 return
             }

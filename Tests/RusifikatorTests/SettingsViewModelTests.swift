@@ -1907,7 +1907,8 @@ private actor RecordingEditorAPIClient: EditorAPIClient {
 
 @MainActor
 private struct ClipboardStub: ClipboardService {
-    func copy(_ string: String) {}
+    @discardableResult
+    func copy(_ string: String) -> Bool { true }
 }
 
 private struct FailingSaveCredentialStore: AsyncCredentialStoring {

@@ -2,14 +2,16 @@ import AppKit
 
 @MainActor
 protocol ClipboardService {
-    func copy(_ string: String)
+    @discardableResult
+    func copy(_ string: String) -> Bool
 }
 
 @MainActor
 struct SystemClipboardService: ClipboardService {
-    func copy(_ string: String) {
+    @discardableResult
+    func copy(_ string: String) -> Bool {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(string, forType: .string)
+        return pasteboard.setString(string, forType: .string)
     }
 }
