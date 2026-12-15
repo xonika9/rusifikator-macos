@@ -74,7 +74,7 @@ struct OpenAICompatibleClient: Sendable {
         partialPreviewEnabled: Bool = false,
         onPreview: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws -> String {
-        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = try APIKeyValidator.normalized(apiKey)
         guard !key.isEmpty else {
             throw APIError.missingAPIKey
         }

@@ -2,6 +2,7 @@ import Foundation
 
 enum APIError: Error, Equatable, Sendable {
     case missingAPIKey
+    case invalidAPIKey
     case invalidURL
     case unauthorized
     case forbidden
@@ -27,6 +28,8 @@ extension APIError: LocalizedError {
         switch self {
         case .missingAPIKey:
             "Добавь API-ключ в настройках."
+        case .invalidAPIKey:
+            "API-ключ содержит недопустимые символы. Проверь ключ в настройках."
         case .invalidURL:
             "Проверь адрес API. Нужен корректный HTTPS-адрес."
         case .unauthorized:

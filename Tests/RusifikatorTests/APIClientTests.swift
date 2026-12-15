@@ -299,6 +299,78 @@ final class APIClientTests: XCTestCase {
         }
     }
 
+    func testRejectsAPIKeysWithInternalControlCharactersBeforeAnyRequest() async {
+        let lock = NSLock()
+        var requestCount = 0
+        let messages = LockedMessages()
+        URLProtocolStub.handler = { _ in
+            lock.withLock { requestCount += 1 }
+            return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
+        }
+        let client = OpenAICompatibleClient(
+            protocolClasses: [URLProtocolStub.self],
+            diagnosticSink: { messages.append($0.message) }
+        )
+        let invalidKeys = [
+            "  sk-SYNTHETIC-CR-KEY\u{000D}TAIL  ",
+            "  sk-SYNTHETIC-LF-KEY\u{000A}TAIL  ",
+            "  sk-SYNTHETIC-NUL-KEY\u{0000}TAIL  "
+        ]
+
+        for key in invalidKeys {
+            do {
+                _ = try await client.clean(
+                    text: "CURRENT",
+                    baseURL: XCTUnwrap(URL(string: "https://example.com")),
+                    model: "model",
+                    apiKey: key,
+                    systemPrompt: "SYSTEM"
+                )
+                XCTFail("Expected invalid API key")
+            } catch {
+                XCTAssertEqual(error as? APIError, .invalidAPIKey)
+                XCTAssertFalse(error.localizedDescription.contains("SYNTHETIC"))
+            }
+
+            do {
+                try await client.checkConnection(
+                    baseURL: XCTUnwrap(URL(string: "https://example.com")),
+                    model: "model",
+                    apiKey: key,
+                    systemPrompt: "SYSTEM"
+                )
+                XCTFail("Expected invalid API key")
+            } catch {
+                XCTAssertEqual(error as? APIError, .invalidAPIKey)
+                XCTAssertFalse(error.localizedDescription.contains("SYNTHETIC"))
+            }
+        }
+
+        XCTAssertEqual(lock.withLock { requestCount }, 0)
+        XCTAssertTrue(messages.values.isEmpty)
+        XCTAssertFalse(messages.values.joined().contains("SYNTHETIC"))
+    }
+
+    func testValidAPIKeyWithSurroundingWhitespaceIsTrimmedBeforeAuthorizationHeader() async throws {
+        URLProtocolStub.handler = { request in
+            XCTAssertEqual(
+                request.value(forHTTPHeaderField: "Authorization"),
+                "Bearer sk-valid-edge-key"
+            )
+            return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
+        }
+
+        let result = try await makeClient().clean(
+            text: "CURRENT",
+            baseURL: XCTUnwrap(URL(string: "https://example.com")),
+            model: "model",
+            apiKey: " \n\t sk-valid-edge-key \r\n ",
+            systemPrompt: "SYSTEM"
+        )
+
+        XCTAssertEqual(result, "Готово")
+    }
+
     func testTransportFailuresAreCategorized() async {
         for code in [URLError.cannotFindHost, .networkConnectionLost] {
             URLProtocolStub.handler = { _ in

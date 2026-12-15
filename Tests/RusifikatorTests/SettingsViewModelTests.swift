@@ -193,6 +193,95 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertNil(call)
     }
 
+    func testSaveAndCheckRejectAPIKeysWithInternalControlCharactersBeforeStoringOrSending() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = SettingsStore(defaults: defaults)
+        let credentials = MemoryCredentialStore()
+        let checker = RecordingConnectionChecker()
+        let model = SettingsViewModel(
+            store: store,
+            credentials: credentials,
+            connectionChecker: checker,
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await model.waitForInitialLoad()
+
+        let invalidKeys = [
+            "  sk-SYNTHETIC-CR-KEY\u{000D}TAIL  ",
+            "  sk-SYNTHETIC-LF-KEY\u{000A}TAIL  ",
+            "  sk-SYNTHETIC-NUL-KEY\u{0000}TAIL  "
+        ]
+        for invalidKey in invalidKeys {
+            model.draftProviderURL = "https://saved.example/v1"
+            model.draftModel = "saved/model"
+            model.draftAPIKey = invalidKey
+
+            let close = await model.save()
+            XCTAssertFalse(close)
+            XCTAssertEqual(
+                model.saveState,
+                .failure(APIError.invalidAPIKey.localizedDescription)
+            )
+            if case let .failure(message) = model.saveState {
+                XCTAssertFalse(message.contains("SYNTHETIC"))
+            }
+            let savedKey = try await credentials.apiKey(
+                for: URL(string: "https://saved.example/v1")!
+            )
+            XCTAssertNil(savedKey)
+            let saveCount = await credentials.recordedSaveCount()
+            XCTAssertEqual(saveCount, 0)
+            XCTAssertEqual(store.providerURLString, SettingsStore.defaultProviderURLString)
+            XCTAssertEqual(store.model, SettingsStore.defaultModel)
+
+            model.checkConnection()
+            XCTAssertEqual(
+                model.connectionState,
+                .failure(APIError.invalidAPIKey.localizedDescription)
+            )
+            if case let .failure(message) = model.connectionState {
+                XCTAssertFalse(message.contains("SYNTHETIC"))
+            }
+            let call = await checker.recordedCall()
+            XCTAssertNil(call)
+        }
+    }
+
+    func testSaveAndCheckAcceptValidAPIKeyWithSurroundingWhitespace() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentials = MemoryCredentialStore()
+        let checker = RecordingConnectionChecker()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            connectionChecker: checker,
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await model.waitForInitialLoad()
+
+        model.draftProviderURL = "https://saved.example/v1"
+        model.draftModel = "saved/model"
+        model.draftAPIKey = " \n\t sk-valid-key \r\n "
+        let close = await model.save()
+        XCTAssertTrue(close)
+        XCTAssertEqual(model.saveState, .success)
+        let savedKey = try await credentials.apiKey(
+            for: URL(string: "https://saved.example/v1")!
+        )
+        XCTAssertEqual(savedKey, "sk-valid-key")
+        let saveCount = await credentials.recordedSaveCount()
+        XCTAssertEqual(saveCount, 1)
+
+        model.draftAPIKey = " \n\t sk-valid-check-key \r\n "
+        model.checkConnection()
+        await waitForCheckToFinish(model)
+        let call = await checker.recordedCall()
+        XCTAssertEqual(call?.apiKey, "sk-valid-check-key")
+        XCTAssertEqual(model.connectionState, .success)
+    }
+
     func testEditingCarriedKeyDoesNotRebindItToDifferentProviderOrigin() async throws {
         let (defaults, suiteName) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -1481,11 +1570,17 @@ final class SettingsViewModelTests: XCTestCase {
 private actor MemoryCredentialStore: AsyncCredentialStoring {
     private var key: String?
     private var origin: String?
+    private var saveCount = 0
 
     func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) throws {
         operation.markStarted()
+        saveCount += 1
         key = apiKey
         origin = try ProviderOrigin.canonicalString(for: providerURL)
+    }
+
+    func recordedSaveCount() -> Int {
+        saveCount
     }
 
     func apiKey(for providerURL: URL) throws -> String? {

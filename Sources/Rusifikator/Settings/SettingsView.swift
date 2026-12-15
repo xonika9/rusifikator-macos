@@ -418,7 +418,7 @@ final class SettingsViewModel {
     }
 
     private func validatedDraftAPIKey(for providerURL: URL) throws -> String {
-        let key = draftAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = try APIKeyValidator.normalized(draftAPIKey)
         guard !key.isEmpty else {
             return key
         }
