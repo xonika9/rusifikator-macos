@@ -214,17 +214,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         statusItem = item
     }
 
+    enum StatusItemClickAction: Equatable {
+        case togglePopover
+        case showContextMenu
+    }
+
+    static func statusItemClickAction(for event: NSEvent?) -> StatusItemClickAction {
+        guard let event else {
+            return .togglePopover
+        }
+
+        switch event.type {
+        case .rightMouseUp:
+            return .showContextMenu
+        case .leftMouseUp where event.modifierFlags.contains(.control):
+            return .showContextMenu
+        default:
+            return .togglePopover
+        }
+    }
+
     @objc
     private func statusItemClicked(_ sender: Any?) {
         guard !isTerminating else { return }
-        guard let event = NSApplication.shared.currentEvent else {
-            togglePopover()
-            return
-        }
-
-        if event.type == .rightMouseUp {
+        switch Self.statusItemClickAction(for: NSApplication.shared.currentEvent) {
+        case .showContextMenu:
             showContextMenu()
-        } else {
+        case .togglePopover:
             togglePopover()
         }
     }

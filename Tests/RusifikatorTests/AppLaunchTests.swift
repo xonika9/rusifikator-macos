@@ -78,6 +78,19 @@ final class AppLaunchTests: XCTestCase {
         }
     }
 
+    func testStatusItemClickRoutingTreatsControlLeftClickAsContextMenu() throws {
+        let cases: [(String, NSEvent?, AppDelegate.StatusItemClickAction)] = [
+            ("plain left click", try mouseUpEvent(.leftMouseUp, modifiers: []), .togglePopover),
+            ("right click", try mouseUpEvent(.rightMouseUp, modifiers: []), .showContextMenu),
+            ("Control+left click", try mouseUpEvent(.leftMouseUp, modifiers: [.control]), .showContextMenu),
+            ("Option+left click", try mouseUpEvent(.leftMouseUp, modifiers: [.option]), .togglePopover),
+            ("missing event", nil, .togglePopover),
+        ]
+        for (name, event, expected) in cases {
+            XCTAssertEqual(AppDelegate.statusItemClickAction(for: event), expected, name)
+        }
+    }
+
     func testUpdaterStartsInFirstScheduledStageWithoutOpeningWindow() throws {
         let scheduler = LaunchScheduler()
         let service = LaunchUpdater()
@@ -343,6 +356,23 @@ final class AppLaunchTests: XCTestCase {
             + 0.0722 * linear(background.blueComponent)
         return (max(foregroundLuminance, backgroundLuminance) + 0.05)
             / (min(foregroundLuminance, backgroundLuminance) + 0.05)
+    }
+
+    private func mouseUpEvent(
+        _ type: NSEvent.EventType,
+        modifiers: NSEvent.ModifierFlags
+    ) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(
+            with: type,
+            location: .zero,
+            modifierFlags: modifiers,
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
     }
 
     // Inspect the actual native object without shipping a testing-only accessor.
