@@ -135,6 +135,15 @@ struct AlignedTextView: NSViewRepresentable {
         if textView.isSelectable != isSelectable {
             textView.isSelectable = isSelectable
         }
+        if !isSelectable {
+            let selection = textView.selectedRange()
+            if selection.location != 0 || selection.length != 0 {
+                textView.setSelectedRange(NSRange(location: 0, length: 0))
+            }
+            if textView.window?.firstResponder === textView {
+                textView.window?.makeFirstResponder(nil)
+            }
+        }
         textView.setAccessibilityPlaceholderValue(placeholder)
         if textView.accessibilityLabel() != accessibilityLabel {
             textView.setAccessibilityLabel(accessibilityLabel)

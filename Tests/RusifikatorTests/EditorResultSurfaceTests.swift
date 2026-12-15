@@ -468,6 +468,148 @@ final class EditorResultSurfaceTests: XCTestCase {
         XCTAssertEqual(actual.alphaComponent, target.alphaComponent, accuracy: 0.002, file: file, line: line)
     }
 
+    func testStreamingPreviewDropsSelectionFocusAndCopyCommandsAfterCompletedResult() async throws {
+        _ = NSApplication.shared
+        let api = ResultSurfaceAPI()
+        let credentials = ResultSurfaceCredentials()
+        let clipboard = ResultSurfaceClipboard()
+        let history = HistoryStore(persistence: ResultSurfaceHistory())
+        let defaultsName = "rusifikator-result-transition-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        let settings = SettingsViewModel(
+            store: SettingsStore(defaults: defaults), credentials: credentials,
+            loginItem: LoginItemController(service: ResultSurfaceLoginItem())
+        )
+        let editor = EditorViewModel(apiClient: api, credentials: credentials, clipboard: clipboard, history: history)
+        let host = NSHostingView(rootView: EditorView(
+            editor: editor, history: history, settings: settings, openHistory: {}, openSettings: {}
+        ))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        defer {
+            editor.cancel()
+            settings.beginShutdown()
+            window.contentView = nil
+            defaults.removePersistentDomain(forName: defaultsName)
+            Task { await api.finish("") }
+        }
+        await history.waitForInitialLoad()
+        await settings.waitForInitialLoad()
+
+        // A completed result is selectable and can take first responder.
+        let firstResult = "Первый готовый результат."
+        editor.source = "Первый исходник"
+        editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture")
+        let firstDeadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !(await api.isWaiting) && ContinuousClock.now < firstDeadline { await Task.yield() }
+        let firstWaiting = await api.isWaiting
+        XCTAssertTrue(firstWaiting)
+        await api.finish(firstResult)
+        try await waitUntil(in: host) { editor.state == .success && self.textViews(in: host).contains { $0.string == firstResult && $0.isSelectable } }
+        let completed = try XCTUnwrap(textViews(in: host).first { $0.string == firstResult })
+        XCTAssertTrue(window.makeFirstResponder(completed))
+        completed.setSelectedRange(NSRange(location: 0, length: 6))
+        XCTAssertEqual(completed.selectedRange().length, 6)
+
+        // A new cleanup transitions the same surface into streaming preview.
+        let previewBody = (1...60).map { "Потоковая строка \($0) предпросмотра." }.joined(separator: "\n")
+        editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture", partialPreviewEnabled: true)
+        let secondDeadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !(await api.isWaiting) && ContinuousClock.now < secondDeadline { await Task.yield() }
+        let secondWaiting = await api.isWaiting
+        XCTAssertTrue(secondWaiting)
+        await api.preview(previewBody)
+        let preview = try await waitForText(previewBody, in: host)
+
+        XCTAssertEqual(preview.selectedRange().length, 0, "Preview must not keep selection from the previous result")
+        XCTAssertFalse(preview.isSelectable, "Preview must not be selectable")
+        XCTAssertFalse(preview.isEditable)
+        XCTAssertFalse(window.firstResponder === preview, "Preview must not keep first responder")
+        _ = window.makeFirstResponder(preview)
+        XCTAssertFalse(window.firstResponder === preview, "Preview must not become first responder")
+        let selectAllItem = NSMenuItem(title: "", action: #selector(NSText.selectAll(_:)), keyEquivalent: "")
+        let copyItem = NSMenuItem(title: "", action: #selector(NSText.copy(_:)), keyEquivalent: "")
+        XCTAssertFalse(preview.validateUserInterfaceItem(selectAllItem), "selectAll: must be rejected on preview")
+        XCTAssertFalse(preview.validateUserInterfaceItem(copyItem), "copy: must be rejected on preview")
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: NSPoint(x: 20, y: 20), modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 0
+        ))
+        XCTAssertNil(preview.menu(for: event), "Preview must not offer a copy context menu")
+        let pasteboardChangeCount = NSPasteboard.general.changeCount
+        preview.selectAll(nil)
+        XCTAssertEqual(preview.selectedRange().length, 0, "Direct selectAll: must not select preview text")
+        preview.copy(nil)
+        XCTAssertEqual(NSPasteboard.general.changeCount, pasteboardChangeCount, "Direct copy: must not write preview text")
+
+        // Reading and scrolling remain enabled on the preview.
+        let previewScroll = try XCTUnwrap(preview.enclosingScrollView)
+        previewScroll.contentView.scroll(to: NSPoint(x: 0, y: 100))
+        previewScroll.reflectScrolledClipView(previewScroll.contentView)
+        XCTAssertGreaterThan(previewScroll.contentView.bounds.origin.y, 0, "Preview must remain scrollable")
+        XCTAssertEqual(preview.string, previewBody)
+
+        // The final result restores selection and copy.
+        let secondResult = previewBody + "\nВторое подтверждённое окончание."
+        await api.finish(secondResult)
+        try await waitUntil(in: host) { editor.state == .success && self.textViews(in: host).contains { $0.string == secondResult && $0.isSelectable } }
+        let final = try XCTUnwrap(textViews(in: host).first { $0.string == secondResult })
+        XCTAssertTrue(window.makeFirstResponder(final))
+        final.setSelectedRange(NSRange(location: 0, length: 5))
+        XCTAssertEqual(final.selectedRange().length, 5)
+        XCTAssertTrue(final.validateUserInterfaceItem(selectAllItem))
+        XCTAssertTrue(final.validateUserInterfaceItem(copyItem))
+        editor.copyResult()
+        XCTAssertEqual(clipboard.values, [secondResult])
+        await history.flushPendingPersistence()
+    }
+
+    func testReusedTextViewSurfaceStripsSelectionAndFocusWhenSelectabilityTurnsOff() throws {
+        _ = NSApplication.shared
+        let model = SurfaceProbeModel(text: "Готовый результат", isSelectable: true)
+        let host = NSHostingView(rootView: SurfaceProbeView(model: model))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 200),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        defer {
+            window.contentView = nil
+        }
+        host.layoutSubtreeIfNeeded()
+        let textView = try XCTUnwrap(textViews(in: host).first { $0.isEditable == false } as? AccessoryAwareTextView)
+        XCTAssertTrue(window.makeFirstResponder(textView))
+        textView.setSelectedRange(NSRange(location: 0, length: 6))
+        XCTAssertEqual(textView.selectedRange().length, 6)
+
+        model.text = "Потоковый предпросмотр"
+        model.isSelectable = false
+        host.layoutSubtreeIfNeeded()
+        let reused = try XCTUnwrap(textViews(in: host).first { $0.string == "Потоковый предпросмотр" } as? AccessoryAwareTextView)
+        XCTAssertTrue(reused === textView, "Probe must exercise the in-place update of the same text view")
+        XCTAssertFalse(reused.isSelectable)
+        XCTAssertEqual(reused.selectedRange().length, 0, "Turning selectability off must clear selection")
+        XCTAssertFalse(window.firstResponder === reused, "Turning selectability off must resign first responder")
+        XCTAssertFalse(reused.acceptsFirstResponder)
+        _ = window.makeFirstResponder(reused)
+        XCTAssertFalse(window.firstResponder === reused, "Preview must not regain first responder")
+        let selectAllItem = NSMenuItem(title: "", action: #selector(NSText.selectAll(_:)), keyEquivalent: "")
+        let copyItem = NSMenuItem(title: "", action: #selector(NSText.copy(_:)), keyEquivalent: "")
+        XCTAssertFalse(reused.validateUserInterfaceItem(selectAllItem))
+        XCTAssertFalse(reused.validateUserInterfaceItem(copyItem))
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: NSPoint(x: 20, y: 20), modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 0
+        ))
+        XCTAssertNil(reused.menu(for: event))
+        let pasteboardChangeCount = NSPasteboard.general.changeCount
+        reused.selectAll(nil)
+        reused.copy(nil)
+        XCTAssertEqual(reused.selectedRange().length, 0)
+        XCTAssertEqual(NSPasteboard.general.changeCount, pasteboardChangeCount)
+    }
+
     private func textViews(in view: NSView) -> [NSTextView] {
         (view as? NSTextView).map { [$0] } ?? view.subviews.flatMap { textViews(in: $0) }
     }
@@ -603,4 +745,27 @@ private struct ResultSurfaceHistory: HistoryPersisting {
     func register() throws {}
     func unregister() throws {}
     func openSystemSettings() {}
+}
+
+@MainActor
+private final class SurfaceProbeModel: ObservableObject {
+    @Published var text: String
+    @Published var isSelectable: Bool
+
+    init(text: String, isSelectable: Bool) {
+        self.text = text
+        self.isSelectable = isSelectable
+    }
+}
+
+private struct SurfaceProbeView: View {
+    @ObservedObject var model: SurfaceProbeModel
+
+    var body: some View {
+        AlignedTextView(
+            text: .constant(model.text),
+            isEditable: false,
+            isSelectable: model.isSelectable
+        )
+    }
 }
