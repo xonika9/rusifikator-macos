@@ -37,8 +37,8 @@ scripts/smoke-test-app.sh dist/Rusifikator.app
 
 `scripts/package-app.sh` replaces the ignored `dist/Rusifikator.app` artifact.
 The smoke test launches that copy, and only one instance may own a user
-session, so quit the installed application first — the script names the process
-that is in the way.
+session, so quit the installed application first — the script reports the
+bundle identity and the session lock file that is in the way.
 
 There is no automated UI test suite. Inspect affected flows visually when you
 change the interface.

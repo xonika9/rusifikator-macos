@@ -2,13 +2,16 @@
 """Exercise release guards in disposable repositories, without Keychain or builds."""
 
 import base64
+import fcntl
 import hashlib
 import os
 from pathlib import Path
 import plistlib
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -822,6 +825,308 @@ class ReleaseScriptTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("malformed entry on line 1", result.stderr)
                 self.assertFalse(marker.exists())
+
+
+FAKE_APP_SCRIPT = r'''#!/usr/bin/env python3
+import fcntl
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+home = Path(os.environ["HOME"])
+lock_dir = home / "Library/Application Support/Rusifikator"
+lock_path = lock_dir / "dev.gotacat.Rusifikator.instance.lock"
+state = Path(os.environ["FAKE_APP_STATE"])
+scenario = os.environ.get("FAKE_APP_SCENARIO", "normal")
+role = os.environ.get("FAKE_APP_ROLE", "launch")
+
+
+def log(message):
+    with open(state / "events.log", "a") as handle:
+        handle.write("{} {}\n".format(os.getpid(), message))
+
+
+def install_handlers():
+    def handler(signum, frame):
+        log("signal {}".format(signum))
+        with open(state / "signal.marker", "a") as handle:
+            handle.write("{} {}\n".format(os.getpid(), signum))
+        sys.exit(128 + signum)
+    signal.signal(signal.SIGTERM, handler)
+    signal.signal(signal.SIGINT, handler)
+
+
+if role == "foreign_holder":
+    os.makedirs(lock_dir, exist_ok=True)
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    install_handlers()
+    (state / "foreign.pid").write_text("{}\n".format(os.getpid()))
+    log("foreign_claimed")
+    (state / "foreign.locked").write_text("locked\n")
+    while True:
+        time.sleep(1)
+
+launches = state / "launches"
+count = int(launches.read_text()) if launches.exists() else 0
+count += 1
+launches.write_text(str(count))
+log("launch {} {}".format(count, scenario))
+if count == 1:
+    (state / "primary.pid").write_text("{}\n".format(os.getpid()))
+elif count == 2:
+    (state / "second.pid").write_text("{}\n".format(os.getpid()))
+
+if scenario == "concurrent_foreign":
+    child_env = dict(os.environ, FAKE_APP_ROLE="foreign_holder")
+    subprocess.Popen(
+        [sys.executable, __file__],
+        env=child_env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + 5
+    while not (state / "foreign.locked").exists():
+        if time.monotonic() > deadline:
+            log("foreign_start_timeout")
+            sys.exit(2)
+        time.sleep(0.02)
+    log("foreign_ready")
+
+if scenario == "hung_second" and count >= 2:
+    install_handlers()
+    log("second_hung")
+    while True:
+        time.sleep(1)
+
+os.makedirs(lock_dir, exist_ok=True)
+descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+try:
+    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    os.close(descriptor)
+    log("secondary_exit")
+    sys.exit(0)
+
+install_handlers()
+log("primary_claimed")
+while True:
+    time.sleep(1)
+'''
+
+
+class SmokeTestScriptTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="rusifikator-smoke-tests-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.scripts = self.root / "scripts"
+        self.scripts.mkdir()
+        for name in ("release-metadata.sh", "smoke-test-app.sh"):
+            shutil.copy2(REPOSITORY / "scripts" / name, self.scripts / name)
+        resources = self.root / "Sources/Rusifikator/Resources"
+        resources.mkdir(parents=True)
+        (resources / "Rusifikator-Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleShortVersionString": "26.11.22.1",
+            "CFBundleVersion": "26.11.22.1",
+            "SUFeedURL": "https://example.invalid/appcast.xml",
+            "SUPublicEDKey": "fixture-public-key",
+        }))
+        fixtures = self.root / "Tests/Fixtures"
+        fixtures.mkdir(parents=True)
+        (fixtures / "ExpectedSystemPrompt.txt").write_text("fixture prompt\n")
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.write_executable(self.bin / "codesign", "#!/bin/sh\nexit 0\n")
+        self.state = self.root / "state"
+        self.state.mkdir()
+        self.addCleanup(self.cleanup_fixture_processes)
+
+        self.app = self.root / "Path With Spaces/Rusifikator.app"
+        contents = self.app / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / "Resources").mkdir()
+        (contents / "Frameworks/Sparkle.framework").mkdir(parents=True)
+        (contents / "Resources/SystemPrompt.txt").write_text("fixture prompt\n")
+        (contents / "Resources/Rusifikator.icns").write_bytes(b"fixture icon")
+        (contents / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": "dev.gotacat.Rusifikator",
+            "CFBundleDisplayName": "Русификатор",
+            "LSUIElement": True,
+            "LSMinimumSystemVersion": "26.0",
+            "CFBundleIconFile": "Rusifikator.icns",
+            "SUFeedURL": "https://example.invalid/appcast.xml",
+            "SUPublicEDKey": "fixture-public-key",
+            "CFBundleShortVersionString": "26.11.22.1",
+            "CFBundleVersion": "26.11.22.1",
+        }))
+        self.write_executable(contents / "MacOS/Rusifikator", FAKE_APP_SCRIPT)
+        self.lock_path = (
+            self.home / "Library/Application Support/Rusifikator"
+            / "dev.gotacat.Rusifikator.instance.lock"
+        )
+
+    def write_executable(self, path, text):
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def run_smoke(self, scenario, extra_env=None):
+        env = dict(
+            os.environ,
+            HOME=str(self.home),
+            PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
+            FAKE_APP_SCENARIO=scenario,
+            FAKE_APP_STATE=str(self.state),
+        )
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            ["/bin/zsh", str(self.scripts / "smoke-test-app.sh"), str(self.app)],
+            cwd=self.root, env=env, text=True, capture_output=True, timeout=30,
+        )
+
+    def read_pid(self, name):
+        path = self.state / name
+        return int(path.read_text().strip())
+
+    def process_running(self, pid):
+        result = subprocess.run(
+            ["/bin/ps", "-p", str(pid), "-o", "stat="],
+            text=True, capture_output=True,
+        )
+        state = result.stdout.strip()
+        return result.returncode == 0 and bool(state) and not state.startswith("Z")
+
+    def wait_not_running(self, pid, timeout=2):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not self.process_running(pid):
+                return True
+            time.sleep(0.05)
+        return not self.process_running(pid)
+
+    def cleanup_fixture_processes(self):
+        for marker in self.state.glob("*.pid"):
+            try:
+                pid = int(marker.read_text().strip())
+            except (OSError, ValueError):
+                continue
+            result = subprocess.run(
+                ["/bin/ps", "-p", str(pid), "-o", "command="],
+                text=True, capture_output=True,
+            )
+            if str(self.app) not in result.stdout and str(self.app.resolve()) not in result.stdout:
+                continue
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            self.wait_not_running(pid)
+
+    def test_smoke_test_passes_for_bundle_path_with_spaces(self):
+        result = self.run_smoke("normal")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"Smoke test passed: {self.app.resolve()}", result.stdout)
+        events = (self.state / "events.log").read_text()
+        self.assertIn("launch 1 normal", events)
+        self.assertIn("primary_claimed", events)
+        self.assertIn("launch 2 normal", events)
+        self.assertIn("secondary_exit", events)
+        primary_pid = self.read_pid("primary.pid")
+        second_pid = self.read_pid("second.pid")
+        self.assertTrue(self.wait_not_running(primary_pid))
+        self.assertTrue(self.wait_not_running(second_pid))
+        # Cleanup stops only the still-running owned primary; the secondary
+        # already exited on its own.
+        signals = (self.state / "signal.marker").read_text()
+        self.assertIn(f"{primary_pid} 15", signals)
+        self.assertNotIn(f"{second_pid} ", signals)
+
+    def test_smoke_test_detects_already_busy_session_without_launching(self):
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        self.addCleanup(os.close, descriptor)
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        result = self.run_smoke("normal")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("dev.gotacat.Rusifikator", result.stderr)
+        self.assertIn(str(self.lock_path), result.stderr)
+        self.assertIn("owns this user session", result.stderr)
+        self.assertFalse((self.state / "events.log").exists())
+        # The busy check is read-only for the running owner; the lock is still held.
+        probe = os.open(self.lock_path, os.O_RDWR)
+        self.addCleanup(os.close, probe)
+        with self.assertRaises(BlockingIOError):
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_concurrent_foreign_launch_is_never_signaled(self):
+        result = self.run_smoke("concurrent_foreign")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Application exited during smoke test", result.stderr)
+        foreign_pid = self.read_pid("foreign.pid")
+        self.assertTrue(self.process_running(foreign_pid))
+        self.assertFalse((self.state / "signal.marker").exists())
+        events = (self.state / "events.log").read_text()
+        self.assertIn("foreign_claimed", events)
+        self.assertIn("secondary_exit", events)
+        self.assertTrue(self.wait_not_running(self.read_pid("primary.pid")))
+
+    def test_hung_second_instance_times_out_and_cleans_up_owned_processes(self):
+        started = time.monotonic()
+        result = self.run_smoke("hung_second")
+        elapsed = time.monotonic() - started
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Second instance did not exit within 5 seconds", result.stderr)
+        self.assertGreaterEqual(elapsed, 4.0)
+        self.assertLess(elapsed, 15.0)
+        events = (self.state / "events.log").read_text()
+        self.assertIn("second_hung", events)
+        primary_pid = self.read_pid("primary.pid")
+        second_pid = self.read_pid("second.pid")
+        self.assertTrue(self.wait_not_running(primary_pid))
+        self.assertTrue(self.wait_not_running(second_pid))
+        self.assertIn(f"{primary_pid} signal 15", events)
+        self.assertIn(f"{second_pid} signal 15", events)
+
+    def test_unclear_ownership_aborts_without_signaling(self):
+        ps_wrapper = self.bin / "ps"
+        self.write_executable(ps_wrapper, '''#!/usr/bin/env python3
+import os
+import subprocess
+import sys
+
+args = sys.argv[1:]
+marker = os.environ.get("FAKE_PS_STATE")
+if marker and "-o" in args and any(arg.startswith("lstart") for arg in args):
+    count = int(open(marker).read()) if os.path.exists(marker) else 0
+    if count >= 1:
+        print("Thu Jan  1 00:00:00 1970")
+        sys.exit(0)
+    with open(marker, "w") as handle:
+        handle.write(str(count + 1))
+result = subprocess.run(["/bin/ps", *args], text=True, capture_output=True)
+sys.stdout.write(result.stdout)
+sys.stderr.write(result.stderr)
+sys.exit(result.returncode)
+''')
+        result = self.run_smoke(
+            "unclear_ownership",
+            extra_env={"FAKE_PS_STATE": str(self.state / "ps-lstart-count")},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cannot verify ownership", result.stderr)
+        self.assertIn("Refusing to signal process", result.stderr)
+        primary_pid = self.read_pid("primary.pid")
+        self.assertTrue(self.process_running(primary_pid))
+        self.assertFalse((self.state / "signal.marker").exists())
 
 
 if __name__ == "__main__":

@@ -51,8 +51,8 @@ python3 scripts/test-release-scripts.py
 Two things routinely surprise a first run:
 
 - The smoke test launches the packaged copy, and only one instance may own a
-  user session. Quit the installed Rusifikator first; the script names the
-  process that is in the way.
+  user session. Quit the installed Rusifikator first; the script reports the
+  bundle identity and the session lock file that is in the way.
 - Building the update metadata reads the private EdDSA key from the Keychain,
   and macOS may put an authorization dialog on screen and wait. The gate then
   looks like it hangs with no output. Answer it once with «Всегда разрешать».

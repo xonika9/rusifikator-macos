@@ -1,6 +1,7 @@
 #!/bin/zsh
 
 set -euo pipefail
+zmodload zsh/system
 
 repo_root=${0:A:h:h}
 # Sourced before the argument is read: the shared facts also define app_path,
@@ -14,6 +15,7 @@ prompt="$app_path/Contents/Resources/SystemPrompt.txt"
 icon="$app_path/Contents/Resources/Rusifikator.icns"
 plist_buddy=/usr/libexec/PlistBuddy
 smoke_pids=()
+typeset -A smoke_start_tokens
 
 fail() {
   print -u2 "$1"
@@ -24,65 +26,149 @@ read_plist_value() {
   plutil -extract "$2" raw -expect "$3" -o - "$1"
 }
 
-bundle_processes() {
-  ps -axww -o pid=,command= | awk -v executable="$executable" '$2 == executable { print $1 }'
+# Ownership comes from the launch itself: the pid is this shell's child and the
+# kernel start time protects against a recycled pid during cleanup.
+process_start_token() {
+  local pid=$1 token
+  token=$(ps -p "$pid" -o lstart= 2>/dev/null) || return 1
+  token=${token#"${token%%[![:space:]]*}"}
+  token=${token%"${token##*[![:space:]]}"}
+  [[ -n "$token" ]] || return 1
+  print -r -- "$token"
 }
 
-# Any copy of the application, wherever it was installed from. Only one may own
-# a user session, so a copy that is already running would make the copy under
-# test exit on purpose and look like a crash.
-foreign_instances() {
-  ps -axww -o pid=,command= \
-    | awk -v executable="$executable" \
-      '$2 ~ /Rusifikator\.app\/Contents\/MacOS\/Rusifikator$/ && $2 != executable { print $1 " " $2 }'
+process_state() {
+  local pid=$1 state
+  state=$(ps -p "$pid" -o stat= 2>/dev/null) || return 1
+  state=${state#"${state%%[![:space:]]*}"}
+  state=${state%"${state##*[![:space:]]}"}
+  [[ -n "$state" ]] || return 1
+  print -r -- "$state"
 }
 
-contains_pid() {
-  local target=$1
-  shift
-  local pid
-  for pid in "$@"; do
-    [[ "$pid" == "$target" ]] && return 0
-  done
-  return 1
+process_is_present() {
+  local pid=$1
+  [[ "$pid" == <-> ]] || return 1
+  kill -0 "$pid" 2>/dev/null
 }
 
-is_smoke_process() {
-  local target=$1
-  local pid
-  for pid in "${(@f)$(bundle_processes)}"; do
-    [[ "$pid" == "$target" ]] && return 0
-  done
-  return 1
+# Prints owned, gone or unclear. Only an owned process may receive a signal.
+process_classification() {
+  local pid=$1 expected=${smoke_start_tokens[$1]:-} state current
+  [[ "$pid" == <-> ]] || {
+    print unclear
+    return
+  }
+  state=$(process_state "$pid") || {
+    print gone
+    return
+  }
+  [[ "$state" == Z* ]] && {
+    print gone
+    return
+  }
+  [[ -n "$expected" ]] || {
+    print unclear
+    return
+  }
+  current=$(process_start_token "$pid") || {
+    print unclear
+    return
+  }
+  if [[ "$current" == "$expected" ]]; then
+    print owned
+  else
+    print unclear
+  fi
 }
 
-has_running_smoke_process() {
-  local pid
-  for pid in "${smoke_pids[@]}"; do
-    is_smoke_process "$pid" && return 0
-  done
-  return 1
+require_owned_running() {
+  local pid=$1 message=$2
+  case "$(process_classification "$pid")" in
+    owned)
+      return 0
+      ;;
+    gone)
+      print -u2 "$message"
+      return 1
+      ;;
+    *)
+      print -u2 "Cannot verify ownership of launched process $pid; refusing to signal or continue"
+      return 1
+      ;;
+  esac
+}
+
+launched_pid=
+launch_instance() {
+  local pid token
+  "$executable" >/dev/null 2>&1 &
+  pid=$!
+  [[ "$pid" == <-> && "$pid" != 0 ]] || {
+    print -u2 "Could not start application: $app_path"
+    exit 1
+  }
+  smoke_pids+=("$pid")
+  if token=$(process_start_token "$pid"); then
+    smoke_start_tokens[$pid]="$token"
+  fi
+  launched_pid=$pid
+}
+
+session_is_busy() {
+  [[ -e "$instance_lock" ]] || return 1
+  local lock_fd
+  if zsystem flock -t 0 -f lock_fd "$instance_lock" 2>/dev/null; then
+    zsystem flock -u "$lock_fd" 2>/dev/null || true
+    return 1
+  fi
+  return 0
 }
 
 cleanup_smoke_processes() {
   local pid deadline
+  if (( ${#smoke_pids[@]} == 0 )); then
+    return 0
+  fi
+
   for pid in "${smoke_pids[@]}"; do
-    is_smoke_process "$pid" || continue
-    kill -TERM "$pid" 2>/dev/null || true
+    case "$(process_classification "$pid")" in
+      owned)
+        kill -TERM "$pid" 2>/dev/null || true
+        ;;
+      unclear)
+        if process_is_present "$pid"; then
+          print -u2 "Refusing to signal process $pid: ownership is unclear"
+        fi
+        ;;
+    esac
   done
 
   deadline=$((SECONDS + 5))
   while (( SECONDS < deadline )); do
-    has_running_smoke_process || return
+    local -i alive=0
+    for pid in "${smoke_pids[@]}"; do
+      if [[ "$(process_classification "$pid")" == owned ]]; then
+        alive=1
+      fi
+    done
+    if (( alive == 0 )); then
+      return 0
+    fi
     sleep 0.1
   done
 
   for pid in "${smoke_pids[@]}"; do
-    is_smoke_process "$pid" && kill -KILL "$pid" 2>/dev/null || true
+    if [[ "$(process_classification "$pid")" == owned ]]; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
   done
+  return 0
 }
 
-trap cleanup_smoke_processes EXIT INT TERM
+trap cleanup_smoke_processes EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 [[ -d "$app_path" ]] || {
   print -u2 "Application bundle is missing: $app_path"
@@ -94,7 +180,8 @@ trap cleanup_smoke_processes EXIT INT TERM
 }
 
 plutil -lint "$info_plist"
-[[ "$("$plist_buddy" -c "Print :CFBundleIdentifier" "$info_plist")" == "dev.gotacat.Rusifikator" ]]
+bundle_identifier=$("$plist_buddy" -c "Print :CFBundleIdentifier" "$info_plist")
+[[ "$bundle_identifier" == "dev.gotacat.Rusifikator" ]]
 [[ "$("$plist_buddy" -c "Print :CFBundleDisplayName" "$info_plist")" == "Русификатор" ]]
 [[ "$("$plist_buddy" -c "Print :LSUIElement" "$info_plist")" == "true" ]]
 [[ "$("$plist_buddy" -c "Print :LSMinimumSystemVersion" "$info_plist")" == "26.0" ]]
@@ -254,62 +341,60 @@ if [[ "${RUSIFIKATOR_SMOKE_STATIC_ONLY:-0}" == "1" ]]; then
   exit 0
 fi
 
-running_elsewhere=$(foreign_instances)
-[[ -z "$running_elsewhere" ]] || {
-  print -u2 "Another copy of Русификатор is running and owns this session:"
-  print -u2 "$running_elsewhere"
-  print -u2 "Quit it before running the smoke test."
+instance_lock="$HOME/Library/Application Support/Rusifikator/$bundle_identifier.instance.lock"
+if session_is_busy; then
+  print -u2 "Another copy of Русификатор already owns this user session (bundle $bundle_identifier)."
+  print -u2 "Session lock is held: $instance_lock"
+  print -u2 "Quit the running copy before running the smoke test."
   exit 1
-}
+fi
 
-before_pids=("${(@f)$(bundle_processes)}")
-open -gj -n "$app_path"
-
-deadline=$((SECONDS + 10))
-while (( SECONDS < deadline )); do
-  for pid in "${(@f)$(bundle_processes)}"; do
-    if ! contains_pid "$pid" "${before_pids[@]}"; then
-      smoke_pids+=("$pid")
-    fi
-  done
-
-  (( ${#smoke_pids[@]} > 0 )) && break
-  sleep 0.1
-done
-
-(( ${#smoke_pids[@]} > 0 )) || {
-  print -u2 "Application did not start within 10 seconds: $app_path"
-  exit 1
-}
-
+launch_instance
+primary_pid=$launched_pid
 sleep 1
-for pid in "${smoke_pids[@]}"; do
-  is_smoke_process "$pid" || {
-    print -u2 "Application exited during smoke test: $app_path"
-    exit 1
-  }
-done
-
-(( ${#smoke_pids[@]} == 1 )) || {
-  print -u2 "Expected exactly one running instance, found ${#smoke_pids[@]}"
+if ! require_owned_running "$primary_pid" "Application exited during smoke test: $app_path"; then
   exit 1
-}
-primary_pid=${smoke_pids[1]}
+fi
+if ! session_is_busy; then
+  print -u2 "Application did not claim the user session lock: $instance_lock"
+  exit 1
+fi
 
 # A second copy must hand the session back to the running one and exit before
 # it can add another menu bar icon.
-open -gj -n "$app_path"
-sleep 3
+launch_instance
+second_pid=$launched_pid
+deadline=$((SECONDS + 5))
+while true; do
+  case "$(process_classification "$second_pid")" in
+    owned)
+      if (( SECONDS >= deadline )); then
+        print -u2 "Second instance did not exit within 5 seconds: $second_pid"
+        exit 1
+      fi
+      sleep 0.1
+      ;;
+    gone)
+      break
+      ;;
+    *)
+      print -u2 "Cannot verify ownership of launched process $second_pid; refusing to signal or continue"
+      exit 1
+      ;;
+  esac
+done
 
-running=("${(@f)$(bundle_processes)}")
-running=("${(@)running:#}")
-(( ${#running[@]} == 1 )) || {
-  print -u2 "A second instance stayed alive: ${running[*]}"
+if wait "$second_pid"; then
+  second_status=0
+else
+  second_status=$?
+fi
+if (( second_status != 0 )); then
+  print -u2 "Second instance exited with status $second_status: $app_path"
   exit 1
-}
-[[ "${running[1]}" == "$primary_pid" ]] || {
-  print -u2 "The original instance was replaced: ${running[1]} != $primary_pid"
+fi
+if ! require_owned_running "$primary_pid" "The original instance exited during smoke test: $app_path"; then
   exit 1
-}
+fi
 
 print "Smoke test passed: $app_path"
