@@ -14,5 +14,9 @@ final class SystemPromptTests: XCTestCase {
         let expected = try String(contentsOf: expectedURL, encoding: .utf8)
 
         XCTAssertEqual(FixedSystemPrompt.text, expected)
+        XCTAssertEqual(
+            Data(FixedSystemPrompt.text.utf8),
+            try Data(contentsOf: expectedURL)
+        )
     }
 }

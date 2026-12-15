@@ -1631,6 +1631,190 @@ final class APIClientTests: XCTestCase {
     }
 }
 
+@MainActor
+final class EditorAPIClientTests: XCTestCase {
+    private let baseURL = URL(string: "https://example.com")!
+
+    override func setUp() {
+        super.setUp()
+        URLProtocolStub.reset()
+    }
+
+    override func tearDown() {
+        URLProtocolStub.reset()
+        super.tearDown()
+    }
+
+    func testJSONThenSSECleanupsKeepRequestsIsolatedAndHistoryComplete() async throws {
+        try await assertConsecutiveCleanups(modes: [false, true])
+    }
+
+    func testSSEThenJSONCleanupsKeepRequestsIsolatedAndHistoryComplete() async throws {
+        try await assertConsecutiveCleanups(modes: [true, false])
+    }
+
+    private func assertConsecutiveCleanups(modes: [Bool]) async throws {
+        let sources = ["FIRST INPUT", "SECOND INPUT"]
+        let results = ["FIRST RESULT", "SECOND RESULT"]
+        let recorder = IsolationRequestRecorder()
+        URLProtocolStub.handler = isolationStubHandler(
+            results: results,
+            recorder: recorder
+        )
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RusifikatorTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let historyURL = directory.appendingPathComponent("history.json")
+        let history = HistoryStore(fileURL: historyURL)
+        await history.waitForInitialLoad()
+
+        let model = EditorViewModel(
+            apiClient: OpenAIEditorAPIClient(
+                client: OpenAICompatibleClient(protocolClasses: [URLProtocolStub.self])
+            ),
+            credentials: IsolationTestCredentials(key: "test-key"),
+            clipboard: IsolationTestClipboard(),
+            history: history
+        )
+
+        for index in 0..<2 {
+            model.source = sources[index]
+            model.submit(
+                baseURL: baseURL,
+                model: "model",
+                partialPreviewEnabled: modes[index]
+            )
+            await waitForSuccess(model)
+            XCTAssertEqual(model.result, results[index])
+        }
+
+        await history.flushPendingPersistence()
+        XCTAssertEqual(history.entries.count, 2)
+        XCTAssertEqual(history.entries.map(\.source), sources.reversed())
+        XCTAssertEqual(history.entries.map(\.result), results.reversed())
+
+        let persisted = try JSONDecoder().decode(
+            [HistoryEntry].self,
+            from: Data(contentsOf: historyURL)
+        )
+        XCTAssertEqual(persisted.map(\.source), sources.reversed())
+        XCTAssertEqual(persisted.map(\.result), results.reversed())
+
+        let expectedPromptURL = try XCTUnwrap(
+            Bundle.module.url(
+                forResource: "ExpectedSystemPrompt",
+                withExtension: "txt",
+                subdirectory: "Fixtures"
+            )
+        )
+        let expectedPrompt = try Data(contentsOf: expectedPromptURL)
+        let capturedBodies = recorder.bodies
+        XCTAssertEqual(capturedBodies.count, 2)
+
+        for (index, body) in capturedBodies.enumerated() {
+            let json = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: body) as? [String: Any]
+            )
+            XCTAssertEqual(Set(json.keys), ["model", "messages", "stream"])
+            XCTAssertEqual(json["model"] as? String, "model")
+            XCTAssertEqual(json["stream"] as? Bool, modes[index])
+
+            let messages = try XCTUnwrap(json["messages"] as? [[String: Any]])
+            XCTAssertEqual(messages.count, 2)
+            XCTAssertEqual(messages.map { $0["role"] as? String }, ["system", "user"])
+            for message in messages {
+                XCTAssertEqual(Set(message.keys), ["role", "content"])
+            }
+
+            let systemContent = try XCTUnwrap(messages[0]["content"] as? String)
+            XCTAssertEqual(Data(systemContent.utf8), expectedPrompt)
+            XCTAssertEqual(messages[1]["content"] as? String, sources[index])
+
+            let bodyText = try XCTUnwrap(String(data: body, encoding: .utf8))
+            let otherIndex = index == 0 ? 1 : 0
+            XCTAssertFalse(bodyText.contains(sources[otherIndex]))
+            XCTAssertFalse(bodyText.contains(results[otherIndex]))
+        }
+    }
+
+    private func waitForSuccess(
+        _ model: EditorViewModel,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while model.state != .success && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertEqual(
+            model.state,
+            .success,
+            model.errorMessage ?? "Unexpected state \(model.state)",
+            file: file,
+            line: line
+        )
+    }
+}
+
+private final class IsolationRequestRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [Data] = []
+
+    var bodies: [Data] {
+        lock.withLock { storage }
+    }
+
+    func append(_ body: Data) -> Int {
+        lock.withLock {
+            storage.append(body)
+            return storage.count - 1
+        }
+    }
+}
+
+private func isolationStubHandler(
+    results: [String],
+    recorder: IsolationRequestRecorder
+) -> URLProtocolStub.Handler {
+    { request in
+        let body = try requestBody(request)
+        let json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: body) as? [String: Any]
+        )
+        let isStreaming = try XCTUnwrap(json["stream"] as? Bool)
+        let index = recorder.append(body)
+
+        if isStreaming {
+            let event = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\(results[index])\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            return .init(
+                headers: ["Content-Type": "text/event-stream; charset=utf-8"],
+                body: Data(event.utf8),
+                chunkSize: 1
+            )
+        }
+        let data = try JSONSerialization.data(
+            withJSONObject: [
+                "choices": [["message": ["content": results[index]]]]
+            ]
+        )
+        return .init(body: data)
+    }
+}
+
+private struct IsolationTestCredentials: AsyncCredentialStoring {
+    let key: String
+
+    func apiKey(for providerURL: URL) async throws -> String? { key }
+    func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) async throws {}
+    func deleteAPIKey(operation: CredentialWriteOperation) async throws {}
+}
+
+@MainActor
+private final class IsolationTestClipboard: ClipboardService {
+    func copy(_ string: String) {}
+}
+
 final class URLProtocolStub: URLProtocol, @unchecked Sendable {
     struct Stub {
         let statusCode: Int
