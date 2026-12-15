@@ -527,6 +527,214 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertNil(key)
     }
 
+    func testEditingModelDuringResetDoesNotResurrectDeletedKey() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = SettingsStore(defaults: defaults)
+        let credentials = RecordingResetCredentials(
+            key: "old-secret",
+            for: URL(string: SettingsStore.defaultProviderURLString)!
+        )
+        let model = SettingsViewModel(
+            store: store,
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await model.waitForInitialLoad()
+        XCTAssertEqual(model.draftAPIKey, "old-secret")
+
+        let reset = Task { await model.reset() }
+        await credentials.waitForDelete()
+        XCTAssertTrue(model.isSaving)
+        model.draftModel = "edited/model"
+        XCTAssertEqual(model.saveState, .idle)
+        await credentials.finishDelete()
+        await reset.value
+
+        XCTAssertFalse(model.isSaving)
+        XCTAssertEqual(model.draftModel, "edited/model")
+        XCTAssertEqual(model.draftProviderURL, SettingsStore.defaultProviderURLString)
+        XCTAssertEqual(model.draftAPIKey, "")
+        XCTAssertEqual(model.currentAPIKey, "")
+        XCTAssertEqual(model.saveState, .idle)
+        XCTAssertEqual(store.model, SettingsStore.defaultModel)
+        let storedAfterReset = await credentials.storedKey()
+        XCTAssertNil(storedAfterReset)
+
+        let close = await model.save()
+        XCTAssertTrue(close)
+        XCTAssertEqual(store.model, "edited/model")
+        XCTAssertEqual(model.draftAPIKey, "")
+        let saves = await credentials.recordedSaves()
+        XCTAssertTrue(saves.isEmpty)
+        let storedAfterSave = await credentials.storedKey()
+        XCTAssertNil(storedAfterSave)
+    }
+
+    func testEditingAPIKeyDuringResetKeepsNewKeyBoundToDraftOrigin() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = SettingsStore(defaults: defaults)
+        let defaultURL = URL(string: SettingsStore.defaultProviderURLString)!
+        let credentials = RecordingResetCredentials(key: "old-secret", for: defaultURL)
+        let model = SettingsViewModel(
+            store: store,
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await model.waitForInitialLoad()
+
+        let reset = Task { await model.reset() }
+        await credentials.waitForDelete()
+        model.draftAPIKey = "new-secret"
+        await credentials.finishDelete()
+        await reset.value
+
+        XCTAssertEqual(model.draftAPIKey, "new-secret")
+        XCTAssertEqual(model.currentAPIKey, "")
+        XCTAssertEqual(model.draftProviderURL, SettingsStore.defaultProviderURLString)
+        XCTAssertEqual(model.saveState, .idle)
+        let storedAfterReset = await credentials.storedKey()
+        XCTAssertNil(storedAfterReset)
+
+        let close = await model.save()
+        XCTAssertTrue(close)
+        let saves = await credentials.recordedSaves()
+        XCTAssertEqual(saves.count, 1)
+        XCTAssertEqual(saves.first?.apiKey, "new-secret")
+        XCTAssertEqual(saves.first?.origin, try ProviderOrigin.canonicalString(for: defaultURL))
+        let storedAfterSave = await credentials.storedKey()
+        XCTAssertEqual(storedAfterSave, "new-secret")
+    }
+
+    func testEditingProviderURLDuringResetDoesNotResurrectDeletedKey() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = SettingsStore(defaults: defaults)
+        let credentials = RecordingResetCredentials(
+            key: "old-secret",
+            for: URL(string: SettingsStore.defaultProviderURLString)!
+        )
+        let model = SettingsViewModel(
+            store: store,
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await model.waitForInitialLoad()
+
+        let reset = Task { await model.reset() }
+        await credentials.waitForDelete()
+        model.draftProviderURL = "https://other.example/v1"
+        await credentials.finishDelete()
+        await reset.value
+
+        XCTAssertEqual(model.draftProviderURL, "https://other.example/v1")
+        XCTAssertEqual(model.draftAPIKey, "")
+        XCTAssertEqual(model.currentAPIKey, "")
+        XCTAssertEqual(model.saveState, .idle)
+        XCTAssertEqual(store.providerURLString, SettingsStore.defaultProviderURLString)
+
+        let close = await model.save()
+        XCTAssertTrue(close)
+        XCTAssertEqual(store.providerURLString, "https://other.example/v1")
+        let saves = await credentials.recordedSaves()
+        XCTAssertTrue(saves.isEmpty)
+        let storedKey = await credentials.storedKey()
+        XCTAssertNil(storedKey)
+    }
+
+    func testNewKeyTypedDuringResetWithChangedURLOnlyBindsToDraftOrigin() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = SettingsStore(defaults: defaults)
+        let credentials = RecordingResetCredentials(
+            key: "old-secret",
+            for: URL(string: SettingsStore.defaultProviderURLString)!
+        )
+        let model = SettingsViewModel(
+            store: store,
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await model.waitForInitialLoad()
+
+        let reset = Task { await model.reset() }
+        await credentials.waitForDelete()
+        model.draftProviderURL = "https://other.example/v1"
+        model.draftAPIKey = ""
+        model.draftAPIKey = "new-secret"
+        await credentials.finishDelete()
+        await reset.value
+
+        XCTAssertEqual(model.draftProviderURL, "https://other.example/v1")
+        XCTAssertEqual(model.draftAPIKey, "new-secret")
+        XCTAssertEqual(model.currentAPIKey, "")
+        XCTAssertEqual(store.providerURLString, SettingsStore.defaultProviderURLString)
+
+        model.draftProviderURL = SettingsStore.defaultProviderURLString
+        await model.save()
+        XCTAssertEqual(
+            model.saveState,
+            .failure(CredentialStoreError.providerOriginMismatch.localizedDescription)
+        )
+        let savesAfterMismatch = await credentials.recordedSaves()
+        XCTAssertTrue(savesAfterMismatch.isEmpty)
+        let storedAfterMismatch = await credentials.storedKey()
+        XCTAssertNil(storedAfterMismatch)
+
+        model.draftProviderURL = "https://other.example/v1"
+        await model.save()
+        XCTAssertEqual(model.saveState, .success)
+        let saves = await credentials.recordedSaves()
+        XCTAssertEqual(saves.count, 1)
+        XCTAssertEqual(saves.first?.apiKey, "new-secret")
+        XCTAssertEqual(
+            saves.first?.origin,
+            try ProviderOrigin.canonicalString(for: URL(string: "https://other.example/v1")!)
+        )
+    }
+
+    func testResetDeletionFailurePreservesSettingsAndDraftKey() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = SettingsStore(defaults: defaults)
+        store.providerURLString = "https://saved.example/v1"
+        store.model = "saved/model"
+        let savedURL = URL(string: "https://saved.example/v1")!
+        let credentials = RecordingResetCredentials(key: "saved-secret", for: savedURL)
+        let model = SettingsViewModel(
+            store: store,
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await model.waitForInitialLoad()
+        XCTAssertEqual(model.draftAPIKey, "saved-secret")
+
+        let reset = Task { await model.reset() }
+        await credentials.waitForDelete()
+        await credentials.failDelete(with: SensitiveConnectionError())
+        await reset.value
+
+        XCTAssertFalse(model.isSaving)
+        XCTAssertEqual(
+            model.saveState,
+            .failure("Не удалось выполнить действие. Попробуй ещё раз.")
+        )
+        XCTAssertEqual(store.providerURLString, "https://saved.example/v1")
+        XCTAssertEqual(store.model, "saved/model")
+        XCTAssertEqual(model.draftProviderURL, "https://saved.example/v1")
+        XCTAssertEqual(model.draftModel, "saved/model")
+        XCTAssertEqual(model.draftAPIKey, "saved-secret")
+        XCTAssertEqual(model.currentAPIKey, "saved-secret")
+        let storedKey = await credentials.storedKey()
+        XCTAssertEqual(storedKey, "saved-secret")
+    }
+
     func testDiscardRestoresAppliedSettingsAndCredential() async throws {
         let (defaults, suiteName) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -1393,6 +1601,76 @@ private final class FakeSettingsLoginItemService: LoginItemServicing {
     }
 
     func openSystemSettings() {}
+}
+
+private actor RecordingResetCredentials: AsyncCredentialStoring {
+    struct SaveCall: Equatable, Sendable {
+        let apiKey: String
+        let origin: String
+    }
+
+    private var key: String?
+    private var origin: String?
+    private var deleteContinuation: CheckedContinuation<Void, any Error>?
+    private var deleteCount = 0
+    private var saves: [SaveCall] = []
+
+    init(key: String? = nil, for originURL: URL? = nil) {
+        self.key = key
+        origin = originURL.flatMap { try? ProviderOrigin.canonicalString(for: $0) }
+    }
+
+    func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) throws {
+        operation.markStarted()
+        let canonical = try ProviderOrigin.canonicalString(for: providerURL)
+        saves.append(SaveCall(apiKey: apiKey, origin: canonical))
+        key = apiKey
+        origin = canonical
+    }
+
+    func apiKey(for providerURL: URL) throws -> String? {
+        guard let key else { return nil }
+        guard origin == (try ProviderOrigin.canonicalString(for: providerURL)) else {
+            throw CredentialStoreError.providerOriginMismatch
+        }
+        return key
+    }
+
+    func deleteAPIKey(operation: CredentialWriteOperation) async throws {
+        operation.markStarted()
+        deleteCount += 1
+        try await withCheckedThrowingContinuation { continuation in
+            deleteContinuation = continuation
+        }
+        key = nil
+        origin = nil
+    }
+
+    func waitForDelete(_ count: Int = 1) async {
+        for _ in 0..<500 {
+            if deleteCount == count && deleteContinuation != nil { return }
+            await Task.yield()
+        }
+        XCTFail("Expected delete: \(count)")
+    }
+
+    func finishDelete() {
+        deleteContinuation?.resume()
+        deleteContinuation = nil
+    }
+
+    func failDelete(with error: any Error) {
+        deleteContinuation?.resume(throwing: error)
+        deleteContinuation = nil
+    }
+
+    func storedKey() -> String? {
+        key
+    }
+
+    func recordedSaves() -> [SaveCall] {
+        saves
+    }
 }
 
 private actor ControlledSettingsCredentials: AsyncCredentialStoring {

@@ -264,6 +264,7 @@ final class SettingsViewModel {
         connectionState = .idle
         showsAPIKey = false
         let generation = draftGeneration
+        let keyGeneration = draftAPIKeyGeneration
         let operation = CredentialWriteOperation()
         activeWrite = operation
         isSaving = true
@@ -272,14 +273,18 @@ final class SettingsViewModel {
             try await credentials.deleteAPIKey(operation: operation)
             store.reset()
             currentAPIKey = ""
-            if generation == draftGeneration {
+            let unchanged = generation == draftGeneration
+            let keyUnchanged = keyGeneration == draftAPIKeyGeneration
+            if unchanged {
                 draftProviderURL = store.providerURLString
                 draftModel = store.model
                 draftPartialPreviewEnabled = store.partialPreviewEnabled
+            }
+            if keyUnchanged {
                 draftAPIKey = ""
             }
             loadMessage = nil
-            saveState = .success
+            saveState = unchanged && keyUnchanged ? .success : .idle
         } catch {
             saveState = .failure(Self.userMessage(for: error))
         }
