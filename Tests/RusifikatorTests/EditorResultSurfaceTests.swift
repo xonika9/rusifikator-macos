@@ -610,6 +610,188 @@ final class EditorResultSurfaceTests: XCTestCase {
         XCTAssertEqual(NSPasteboard.general.changeCount, pasteboardChangeCount)
     }
 
+    func testStreamingUnicodeAppendsPreserveUTF16AttributesAndFinalSelection() async throws {
+        _ = NSApplication.shared
+        let api = ResultSurfaceAPI()
+        let credentials = ResultSurfaceCredentials()
+        let clipboard = ResultSurfaceClipboard()
+        let history = HistoryStore(persistence: ResultSurfaceHistory())
+        let defaultsName = "rusifikator-result-surface-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        let settings = SettingsViewModel(
+            store: SettingsStore(defaults: defaults), credentials: credentials,
+            loginItem: LoginItemController(service: ResultSurfaceLoginItem())
+        )
+        let editor = EditorViewModel(apiClient: api, credentials: credentials, clipboard: clipboard, history: history)
+        let host = NSHostingView(rootView: EditorView(
+            editor: editor, history: history, settings: settings, openHistory: {}, openSettings: {}
+        ))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        defer {
+            editor.cancel()
+            settings.beginShutdown()
+            window.contentView = nil
+            defaults.removePersistentDomain(forName: defaultsName)
+            Task { await api.finish("") }
+        }
+        await history.waitForInitialLoad()
+        await settings.waitForInitialLoad()
+        editor.source = "Вымышленный исходник"
+        editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture", partialPreviewEnabled: true)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !(await api.isWaiting) && ContinuousClock.now < deadline { await Task.yield() }
+        let waiting = await api.isWaiting
+        XCTAssertTrue(waiting)
+
+        let bodyChunks = [
+            "Начало: e",
+            "\u{0301} и é 😀",
+            " 👩\u{200D}🏽\u{200D}💻 🇷🇺",
+            "\nСтрока 2: a\u{0301}\u{0323}",
+            " и\u{0306} е\u{0308} ё",
+            "\n" + (1...12).map { "Синтетическая строка \($0) для проверки потока." }.joined(separator: "\n"),
+            "\nКонец."
+        ]
+        let body = bodyChunks.joined()
+        let previewChunks = ["\""] + bodyChunks + ["\""]
+        var expected = ""
+        for chunk in previewChunks {
+            expected += chunk
+            await api.preview(expected)
+            let preview = try await waitForText(expected, in: host)
+            XCTAssertEqual(Array(preview.string.utf16), Array(expected.utf16))
+            XCTAssertFalse(preview.isSelectable)
+            assertUniformAttributes(in: preview, expectedColor: .labelColor)
+        }
+
+        await api.finish(body)
+        try await waitUntil(in: host) {
+            editor.state == .success && self.textViews(in: host).contains { $0.string == body && $0.isSelectable }
+        }
+        let final = try XCTUnwrap(textViews(in: host).first { $0.string == body })
+        XCTAssertEqual(Array(final.string.utf16), Array(body.utf16))
+        XCTAssertTrue(final.isSelectable)
+        assertUniformAttributes(in: final, expectedColor: .labelColor)
+        XCTAssertTrue(window.makeFirstResponder(final))
+        editor.copyResult()
+        XCTAssertEqual(clipboard.values, [body])
+        await history.flushPendingPersistence()
+    }
+
+    func testQuoteStrippedFinalizationKeepsMidScrollAndClampsBottomScroll() async throws {
+        try await assertQuoteStrippedFinalization(scrollToBottom: false)
+        try await assertQuoteStrippedFinalization(scrollToBottom: true)
+    }
+
+    private func assertQuoteStrippedFinalization(
+        scrollToBottom: Bool,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        _ = NSApplication.shared
+        let api = ResultSurfaceAPI()
+        let credentials = ResultSurfaceCredentials()
+        let clipboard = ResultSurfaceClipboard()
+        let history = HistoryStore(persistence: ResultSurfaceHistory())
+        let defaultsName = "rusifikator-result-surface-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        let settings = SettingsViewModel(
+            store: SettingsStore(defaults: defaults), credentials: credentials,
+            loginItem: LoginItemController(service: ResultSurfaceLoginItem())
+        )
+        let editor = EditorViewModel(apiClient: api, credentials: credentials, clipboard: clipboard, history: history)
+        let host = NSHostingView(rootView: EditorView(
+            editor: editor, history: history, settings: settings, openHistory: {}, openSettings: {}
+        ))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        defer {
+            editor.cancel()
+            settings.beginShutdown()
+            window.contentView = nil
+            defaults.removePersistentDomain(forName: defaultsName)
+            Task { await api.finish("") }
+        }
+        await history.waitForInitialLoad()
+        await settings.waitForInitialLoad()
+        let body = (1...60).map { "Синтетическая строка \($0) для проверки результата." }.joined(separator: "\n")
+            + "\nКонец с эмодзи 😀 и e\u{0301}."
+        let previewText = "\"\(body)\"" + "\n\n\n\n"
+        editor.source = "Вымышленный исходник"
+        editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture", partialPreviewEnabled: true)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !(await api.isWaiting) && ContinuousClock.now < deadline { await Task.yield() }
+        let waiting = await api.isWaiting
+        XCTAssertTrue(waiting, file: file, line: line)
+
+        await api.preview(previewText)
+        let preview = try await waitForText(previewText, in: host)
+        XCTAssertEqual(Array(preview.string.utf16), Array(previewText.utf16), file: file, line: line)
+        XCTAssertFalse(preview.isSelectable, file: file, line: line)
+        assertUniformAttributes(in: preview, expectedColor: .labelColor, file: file, line: line)
+        let previewScroll = try XCTUnwrap(preview.enclosingScrollView, file: file, line: line)
+        let clip = previewScroll.contentView
+        let viewport = clip.bounds.size
+        let proposedY: CGFloat = scrollToBottom ? preview.frame.height : 120
+        let proposed = NSRect(x: 0, y: proposedY, width: viewport.width, height: viewport.height)
+        clip.scroll(to: clip.constrainBoundsRect(proposed).origin)
+        previewScroll.reflectScrolledClipView(clip)
+        let previousOrigin = clip.bounds.origin
+        XCTAssertGreaterThan(previousOrigin.y, 0, file: file, line: line)
+        let previewMaxY = max(0, preview.frame.height - clip.bounds.height)
+        if scrollToBottom {
+            XCTAssertEqual(previousOrigin.y, previewMaxY, accuracy: 0.5, file: file, line: line)
+        } else {
+            XCTAssertLessThan(previousOrigin.y, previewMaxY - 1, file: file, line: line)
+        }
+
+        await api.finish(body)
+        try await waitUntil(in: host) {
+            editor.state == .success && self.textViews(in: host).contains { $0.string == body && $0.isSelectable }
+        }
+        host.layoutSubtreeIfNeeded()
+        let final = try XCTUnwrap(textViews(in: host).first { $0.string == body }, file: file, line: line)
+        XCTAssertEqual(Array(final.string.utf16), Array(body.utf16), file: file, line: line)
+        XCTAssertTrue(final.isSelectable, file: file, line: line)
+        assertUniformAttributes(in: final, expectedColor: .labelColor, file: file, line: line)
+        let finalScroll = try XCTUnwrap(final.enclosingScrollView, file: file, line: line)
+        let finalClip = finalScroll.contentView
+        XCTAssertEqual(finalClip.bounds.size, viewport, file: file, line: line)
+        let finalMaxY = max(0, final.frame.height - finalClip.bounds.height)
+        XCTAssertLessThan(finalMaxY, previewMaxY - 1, "Fixture must shrink at finalization", file: file, line: line)
+        let expectedY = min(previousOrigin.y, finalMaxY)
+        XCTAssertEqual(finalClip.bounds.origin.y, expectedY, accuracy: 0.5, file: file, line: line)
+        if scrollToBottom {
+            XCTAssertLessThan(finalClip.bounds.origin.y, previousOrigin.y - 1,
+                              "Bottom scroll must clamp to the new bottom bound", file: file, line: line)
+        } else {
+            XCTAssertEqual(finalClip.bounds.origin.y, previousOrigin.y, accuracy: 0.5,
+                           "Mid scroll must stay at the prior offset", file: file, line: line)
+        }
+    }
+
+    private func assertUniformAttributes(
+        in textView: NSTextView,
+        expectedColor: NSColor,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        guard let storage = textView.textStorage, storage.length > 0 else {
+            XCTFail("Expected non-empty text storage", file: file, line: line)
+            return
+        }
+        XCTAssertEqual(textView.font?.pointSize, 13, file: file, line: line)
+        storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attributes, range, _ in
+            let font = attributes[.font] as? NSFont
+            XCTAssertEqual(font?.pointSize, 13, "Unexpected font in \(range)", file: file, line: line)
+            let color = attributes[.foregroundColor] as? NSColor
+            XCTAssertEqual(color, expectedColor, "Unexpected text color in \(range)", file: file, line: line)
+        }
+    }
+
     private func textViews(in view: NSView) -> [NSTextView] {
         (view as? NSTextView).map { [$0] } ?? view.subviews.flatMap { textViews(in: $0) }
     }
