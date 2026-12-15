@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Observation
 
@@ -466,13 +467,23 @@ private enum HistoryStoreError: LocalizedError {
     }
 }
 
-private actor HistoryPersistence: HistoryPersisting {
+struct HistoryPersistenceHooks: Sendable {
+    var beforeWrite: (@Sendable (URL) throws -> Void)?
+    var beforeReplace: (@Sendable (URL) throws -> Void)?
+}
+
+actor HistoryPersistence: HistoryPersisting {
     private let fileURL: URL
+    private let hooks: HistoryPersistenceHooks
     private let fileManager = FileManager.default
     private var latestGeneration = 0
 
-    init(fileURL: URL) {
+    init(
+        fileURL: URL,
+        hooks: HistoryPersistenceHooks = HistoryPersistenceHooks()
+    ) {
         self.fileURL = fileURL
+        self.hooks = hooks
     }
 
     func load(maximumEntryCount: Int) -> [HistoryEntry] {
@@ -508,10 +519,70 @@ private actor HistoryPersistence: HistoryPersisting {
         )
 
         let data = try JSONEncoder().encode(entries)
-        try data.write(to: fileURL, options: .atomic)
-        try fileManager.setAttributes(
-            [.posixPermissions: 0o600],
-            ofItemAtPath: fileURL.path
+        let temporaryURL = directoryURL.appendingPathComponent(
+            ".\(fileURL.lastPathComponent).\(UUID().uuidString).tmp"
         )
+        let fileDescriptor = open(
+            temporaryURL.path,
+            O_WRONLY | O_CREAT | O_EXCL,
+            0o600
+        )
+        guard fileDescriptor >= 0 else {
+            throw historyPOSIXError(errno)
+        }
+        var openDescriptor: Int32? = fileDescriptor
+        var didReplace = false
+        defer {
+            if let openDescriptor {
+                _ = close(openDescriptor)
+            }
+            if !didReplace {
+                _ = unlink(temporaryURL.path)
+            }
+        }
+
+        guard fchmod(fileDescriptor, 0o600) == 0 else {
+            throw historyPOSIXError(errno)
+        }
+        try hooks.beforeWrite?(temporaryURL)
+        try writeData(data, to: fileDescriptor)
+        guard close(fileDescriptor) == 0 else {
+            let code = errno
+            openDescriptor = nil
+            throw historyPOSIXError(code)
+        }
+        openDescriptor = nil
+        try hooks.beforeReplace?(temporaryURL)
+        guard rename(temporaryURL.path, fileURL.path) == 0 else {
+            throw historyPOSIXError(errno)
+        }
+        didReplace = true
     }
+
+    private func writeData(_ data: Data, to fileDescriptor: Int32) throws {
+        try data.withUnsafeBytes { buffer in
+            guard let baseAddress = buffer.baseAddress else {
+                return
+            }
+            var offset = 0
+            while offset < buffer.count {
+                let written = Darwin.write(
+                    fileDescriptor,
+                    baseAddress.advanced(by: offset),
+                    buffer.count - offset
+                )
+                if written < 0 {
+                    if errno == EINTR {
+                        continue
+                    }
+                    throw historyPOSIXError(errno)
+                }
+                offset += written
+            }
+        }
+    }
+}
+
+private func historyPOSIXError(_ code: Int32) -> NSError {
+    NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: nil)
 }

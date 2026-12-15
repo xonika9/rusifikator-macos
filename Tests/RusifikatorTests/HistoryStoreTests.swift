@@ -398,6 +398,192 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(persistedSources, ["Новый исходник"])
     }
 
+    func testHistoryFilesUseOwnerOnlyPermissionsBeforeWriteAcrossCreateReplaceAndClear() async throws {
+        let fileURL = temporaryFileURL()
+        let directoryURL = fileURL.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directoryURL) }
+        try FileManager.default.createDirectory(
+            at: directoryURL,
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: directoryURL.path
+        )
+
+        let observed = ObservedTemporaries()
+        let persistence = HistoryPersistence(
+            fileURL: fileURL,
+            hooks: HistoryPersistenceHooks(beforeWrite: { temporaryURL in
+                observed.record(temporaryURL)
+            })
+        )
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+
+        store.record(
+            source: "Исходник",
+            result: "Результат",
+            createdAt: Date(timeIntervalSince1970: 1)
+        )
+        await store.flushPendingPersistence()
+
+        XCTAssertEqual(filePermissions(at: directoryURL), 0o700)
+        XCTAssertEqual(filePermissions(at: fileURL), 0o600)
+        XCTAssertEqual(try directoryContents(directoryURL), ["history.json"])
+        XCTAssertEqual(observed.observations, [
+            TemporaryObservation(
+                directoryPath: directoryURL.path,
+                filePermissions: 0o600,
+                directoryPermissions: 0o700,
+                byteCount: 0
+            )
+        ])
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o644],
+            ofItemAtPath: fileURL.path
+        )
+        store.record(
+            source: "Второй исходник",
+            result: "Второй результат",
+            createdAt: Date(timeIntervalSince1970: 2)
+        )
+        await store.flushPendingPersistence()
+
+        XCTAssertEqual(filePermissions(at: directoryURL), 0o700)
+        XCTAssertEqual(filePermissions(at: fileURL), 0o600)
+        XCTAssertEqual(try directoryContents(directoryURL), ["history.json"])
+        XCTAssertEqual(observed.observations.count, 2)
+        XCTAssertEqual(observed.observations.last, TemporaryObservation(
+            directoryPath: directoryURL.path,
+            filePermissions: 0o600,
+            directoryPermissions: 0o700,
+            byteCount: 0
+        ))
+        let replacedEntries = try JSONDecoder().decode(
+            [HistoryEntry].self,
+            from: Data(contentsOf: fileURL)
+        )
+        XCTAssertEqual(
+            replacedEntries.map(\.source),
+            ["Второй исходник", "Исходник"]
+        )
+
+        try await store.clear()
+
+        XCTAssertEqual(filePermissions(at: directoryURL), 0o700)
+        XCTAssertEqual(filePermissions(at: fileURL), 0o600)
+        XCTAssertEqual(try directoryContents(directoryURL), ["history.json"])
+        XCTAssertEqual(observed.observations.count, 3)
+        XCTAssertEqual(observed.observations.last, TemporaryObservation(
+            directoryPath: directoryURL.path,
+            filePermissions: 0o600,
+            directoryPermissions: 0o700,
+            byteCount: 0
+        ))
+        let clearedEntries = try JSONDecoder().decode(
+            [HistoryEntry].self,
+            from: Data(contentsOf: fileURL)
+        )
+        XCTAssertTrue(clearedEntries.isEmpty)
+    }
+
+    func testPersistFailureBeforeReplacementPreservesPriorHistoryAndCleansUpTemporaryFile() async throws {
+        let fileURL = temporaryFileURL()
+        let directoryURL = fileURL.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directoryURL) }
+        try FileManager.default.createDirectory(
+            at: directoryURL,
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: directoryURL.path
+        )
+        let oldEntry = HistoryEntry(
+            source: "Старый исходник",
+            result: "Старый результат",
+            createdAt: Date(timeIntervalSince1970: 1)
+        )
+        try JSONEncoder().encode([oldEntry]).write(to: fileURL)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o600],
+            ofItemAtPath: fileURL.path
+        )
+        let originalData = try Data(contentsOf: fileURL)
+
+        let observed = ObservedTemporaries()
+        let persistence = HistoryPersistence(
+            fileURL: fileURL,
+            hooks: HistoryPersistenceHooks(
+                beforeWrite: { temporaryURL in
+                    observed.record(temporaryURL)
+                },
+                beforeReplace: { temporaryURL in
+                    observed.record(temporaryURL)
+                    throw InjectedHistoryFailure.beforeReplacement
+                }
+            )
+        )
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+        store.record(
+            source: "Новый исходник",
+            result: "Новый результат",
+            createdAt: Date(timeIntervalSince1970: 2)
+        )
+        await store.flushPendingPersistence()
+
+        XCTAssertNotNil(store.persistenceErrorMessage)
+        XCTAssertEqual(try Data(contentsOf: fileURL), originalData)
+        XCTAssertEqual(filePermissions(at: fileURL), 0o600)
+        XCTAssertEqual(filePermissions(at: directoryURL), 0o700)
+        XCTAssertEqual(try directoryContents(directoryURL), ["history.json"])
+        XCTAssertEqual(observed.observations.count, 2)
+        XCTAssertEqual(observed.observations[0], TemporaryObservation(
+            directoryPath: directoryURL.path,
+            filePermissions: 0o600,
+            directoryPermissions: 0o700,
+            byteCount: 0
+        ))
+        let beforeReplace = observed.observations[1]
+        XCTAssertEqual(beforeReplace.directoryPath, directoryURL.path)
+        XCTAssertEqual(beforeReplace.filePermissions, 0o600)
+        XCTAssertEqual(beforeReplace.directoryPermissions, 0o700)
+        XCTAssertGreaterThan(beforeReplace.byteCount, 0)
+
+        let restored = HistoryStore(fileURL: fileURL)
+        await restored.waitForInitialLoad()
+        XCTAssertEqual(restored.entries, [oldEntry])
+    }
+
+    func testStaleGenerationDoesNotReplaceExistingHistory() async throws {
+        let fileURL = temporaryFileURL()
+        let directoryURL = fileURL.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directoryURL) }
+        let persistence = HistoryPersistence(fileURL: fileURL)
+        let current = HistoryEntry(
+            source: "Текущий исходник",
+            result: "Текущий результат"
+        )
+        let stale = HistoryEntry(
+            source: "Устаревший исходник",
+            result: "Устаревший результат"
+        )
+
+        try await persistence.persist([current], generation: 2)
+        try await persistence.persist([stale], generation: 1)
+
+        let decoded = try JSONDecoder().decode(
+            [HistoryEntry].self,
+            from: Data(contentsOf: fileURL)
+        )
+        XCTAssertEqual(decoded, [current])
+        XCTAssertEqual(filePermissions(at: fileURL), 0o600)
+        XCTAssertEqual(filePermissions(at: directoryURL), 0o700)
+    }
+
     private func temporaryFileURL() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("RusifikatorTests-\(UUID().uuidString)", isDirectory: true)
@@ -493,4 +679,52 @@ private actor ControlledHistoryPersistence: HistoryPersisting {
 
 private enum ControlledPersistenceError: Error {
     case writeFailed
+}
+
+private enum InjectedHistoryFailure: Error {
+    case beforeReplacement
+}
+
+private struct TemporaryObservation: Equatable, Sendable {
+    let directoryPath: String
+    let filePermissions: Int?
+    let directoryPermissions: Int?
+    let byteCount: Int
+}
+
+private final class ObservedTemporaries: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [TemporaryObservation] = []
+
+    func record(_ fileURL: URL) {
+        let directoryURL = fileURL.deletingLastPathComponent()
+        let observation = TemporaryObservation(
+            directoryPath: directoryURL.path,
+            filePermissions: filePermissions(at: fileURL),
+            directoryPermissions: filePermissions(at: directoryURL),
+            byteCount: (try? Data(contentsOf: fileURL).count) ?? -1
+        )
+        lock.lock()
+        values.append(observation)
+        lock.unlock()
+    }
+
+    var observations: [TemporaryObservation] {
+        lock.lock()
+        defer { lock.unlock() }
+        return values
+    }
+}
+
+private func filePermissions(at url: URL) -> Int? {
+    guard let attributes = try? FileManager.default.attributesOfItem(
+        atPath: url.path
+    ) else {
+        return nil
+    }
+    return (attributes[.posixPermissions] as? NSNumber)?.intValue
+}
+
+private func directoryContents(_ url: URL) throws -> [String] {
+    try FileManager.default.contentsOfDirectory(atPath: url.path).sorted()
 }
