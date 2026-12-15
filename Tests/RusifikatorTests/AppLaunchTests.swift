@@ -279,7 +279,7 @@ private final class LaunchCredentials: CredentialStore, @unchecked Sendable {
     func deleteAPIKey() throws {}
 }
 private struct LaunchHistory: HistoryPersisting {
-    func load(maximumEntryCount: Int) async -> [HistoryEntry] { [] }
+    func load(maximumEntryCount: Int) async -> HistoryLoadResult { .loaded([]) }
     func persist(_ entries: [HistoryEntry], generation: Int) async throws {}
 }
 @MainActor private final class LaunchUpdater: UpdateStarting {
@@ -316,7 +316,7 @@ private struct LaunchHistory: HistoryPersisting {
 private actor TerminationHistory: HistoryPersisting {
     private var continuation: CheckedContinuation<Void, Never>?
     var isWriting: Bool { continuation != nil }
-    func load(maximumEntryCount: Int) async -> [HistoryEntry] { [] }
+    func load(maximumEntryCount: Int) async -> HistoryLoadResult { .loaded([]) }
     func persist(_ entries: [HistoryEntry], generation: Int) async throws {
         await withCheckedContinuation { continuation = $0 }
     }

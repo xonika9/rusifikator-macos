@@ -125,7 +125,7 @@ private actor ResultSurfaceCredentials: AsyncCredentialStoring {
     func deleteAPIKey(operation: CredentialWriteOperation) async throws {}
 }
 private struct ResultSurfaceHistory: HistoryPersisting {
-    func load(maximumEntryCount: Int) async -> [HistoryEntry] { [] }
+    func load(maximumEntryCount: Int) async -> HistoryLoadResult { .loaded([]) }
     func persist(_ entries: [HistoryEntry], generation: Int) async throws {}
 }
 @MainActor private final class ResultSurfaceClipboard: ClipboardService {

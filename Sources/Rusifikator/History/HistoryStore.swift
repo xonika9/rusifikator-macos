@@ -26,8 +26,15 @@ protocol HistoryRecording: AnyObject {
     func record(source: String, result: String)
 }
 
+enum HistoryLoadResult: Equatable, Sendable {
+    case loaded([HistoryEntry])
+    case missing
+    case corrupted
+    case failed
+}
+
 protocol HistoryPersisting: Sendable {
-    func load(maximumEntryCount: Int) async -> [HistoryEntry]
+    func load(maximumEntryCount: Int) async -> HistoryLoadResult
     func persist(_ entries: [HistoryEntry], generation: Int) async throws
 }
 
@@ -42,6 +49,7 @@ final class HistoryStore: HistoryRecording {
     }
 
     private enum RetryIntent {
+        case load
         case persist(snapshot: [HistoryEntry])
         case clearInitial(
             snapshot: [HistoryEntry],
@@ -65,6 +73,9 @@ final class HistoryStore: HistoryRecording {
 
     @ObservationIgnored
     private var initialLoadTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var initialLoadResolved = false
 
     @ObservationIgnored
     private var persistenceGeneration = 0
@@ -105,18 +116,31 @@ final class HistoryStore: HistoryRecording {
             guard let self else {
                 return
             }
-            let loaded = await persistence.load(
+            let result = await persistence.load(
                 maximumEntryCount: Self.maximumEntryCount
             )
-            let pendingEntries = entries
-            entries = Self.mergedEntries(
-                pendingEntries,
-                loaded
-            )
-            isLoading = false
-            if !pendingEntries.isEmpty {
-                persistInBackground()
+            switch result {
+            case let .loaded(loaded):
+                finishInitialLoad(loaded)
+            case .missing, .corrupted:
+                finishInitialLoad([])
+            case .failed:
+                isLoading = false
+                markPersistenceFailure(.load)
             }
+        }
+    }
+
+    private func finishInitialLoad(_ loaded: [HistoryEntry]) {
+        initialLoadResolved = true
+        let pendingEntries = entries
+        entries = Self.mergedEntries(
+            pendingEntries,
+            loaded
+        )
+        isLoading = false
+        if !pendingEntries.isEmpty {
+            persistInBackground()
         }
     }
 
@@ -140,7 +164,7 @@ final class HistoryStore: HistoryRecording {
         if entries.count > Self.maximumEntryCount {
             entries.removeLast(entries.count - Self.maximumEntryCount)
         }
-        if !isLoading {
+        if !isLoading, initialLoadResolved {
             persistInBackground()
         }
     }
@@ -157,6 +181,9 @@ final class HistoryStore: HistoryRecording {
             if let activeRetryOperation {
                 _ = await activeRetryOperation.task.value
                 continue
+            }
+            guard initialLoadResolved else {
+                throw HistoryStoreError.persistenceFailed
             }
 
             let clearedEntryIDs = Set(entries.map(\.id))
@@ -290,7 +317,7 @@ final class HistoryStore: HistoryRecording {
         switch retryIntent {
         case .clearInitial, .clearCorrective:
             true
-        case .persist, nil:
+        case .load, .persist, nil:
             false
         }
     }
@@ -333,6 +360,9 @@ final class HistoryStore: HistoryRecording {
 
     private func performRetry(_ intent: RetryIntent) async -> PersistenceOutcome {
         switch intent {
+        case .load:
+            return await performInitialLoadRetry()
+
         case let .persist(snapshot):
             return await performPersistenceRetry(initialSnapshot: snapshot)
 
@@ -344,6 +374,33 @@ final class HistoryStore: HistoryRecording {
 
         case let .clearCorrective(snapshot):
             return await performClearCorrection(initialSnapshot: snapshot)
+        }
+    }
+
+    private func performInitialLoadRetry() async -> PersistenceOutcome {
+        let result = await persistence.load(
+            maximumEntryCount: Self.maximumEntryCount
+        )
+        let loaded: [HistoryEntry]
+        switch result {
+        case let .loaded(entries):
+            loaded = entries
+        case .missing, .corrupted:
+            loaded = []
+        case .failed:
+            markPersistenceFailure(.load)
+            return .failure
+        }
+
+        initialLoadResolved = true
+        let pendingEntries = entries
+        entries = Self.mergedEntries(pendingEntries, loaded)
+        guard !pendingEntries.isEmpty else {
+            clearPersistenceFailure()
+            return .success
+        }
+        return await performConvergingWrite(initialSnapshot: entries) {
+            .persist(snapshot: $0)
         }
     }
 
@@ -425,8 +482,14 @@ final class HistoryStore: HistoryRecording {
 
     private func markPersistenceFailure(_ intent: RetryIntent) {
         retryIntent = intent
-        persistenceErrorMessage =
-            "Не удалось сохранить изменения истории. Проверь доступ к диску и повтори сохранение."
+        switch intent {
+        case .load:
+            persistenceErrorMessage =
+                "Не удалось загрузить историю. Проверь доступ к диску и повтори загрузку."
+        case .persist, .clearInitial, .clearCorrective:
+            persistenceErrorMessage =
+                "Не удалось сохранить изменения истории. Проверь доступ к диску и повтори сохранение."
+        }
     }
 
     private func clearPersistenceFailure() {
@@ -439,12 +502,14 @@ final class HistoryStore: HistoryRecording {
         _ second: [HistoryEntry]
     ) -> [HistoryEntry] {
         var seen = Set<HistoryEntry.ID>()
-        return Array(
-            (first + second)
-                .sorted { $0.createdAt > $1.createdAt }
-                .filter { seen.insert($0.id).inserted }
-                .prefix(maximumEntryCount)
-        )
+        var merged: [HistoryEntry] = []
+        for entry in first + second where seen.insert(entry.id).inserted {
+            merged.append(entry)
+            if merged.count == maximumEntryCount {
+                break
+            }
+        }
+        return merged
     }
 
     private static func defaultFileURL(fileManager: FileManager) -> URL {
@@ -486,16 +551,27 @@ actor HistoryPersistence: HistoryPersisting {
         self.hooks = hooks
     }
 
-    func load(maximumEntryCount: Int) -> [HistoryEntry] {
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode(
-                  [HistoryEntry].self,
-                  from: data
-              )
-        else {
-            return []
+    func load(maximumEntryCount: Int) -> HistoryLoadResult {
+        let data: Data
+        do {
+            data = try Data(contentsOf: fileURL)
+        } catch {
+            let nsError = error as NSError
+            if nsError.domain == NSCocoaErrorDomain,
+               nsError.code == NSFileReadNoSuchFileError {
+                return .missing
+            }
+            return .failed
         }
-        return Array(decoded.prefix(maximumEntryCount))
+        do {
+            let decoded = try JSONDecoder().decode(
+                [HistoryEntry].self,
+                from: data
+            )
+            return .loaded(Array(decoded.prefix(maximumEntryCount)))
+        } catch {
+            return .corrupted
+        }
     }
 
     func persist(
