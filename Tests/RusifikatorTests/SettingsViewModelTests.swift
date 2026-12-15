@@ -785,6 +785,96 @@ final class SettingsViewModelTests: XCTestCase {
             .failure("Не удалось выполнить действие. Попробуй ещё раз."),
             model: model
         ) else { return }
+        XCTAssertEqual(model.feedback?.text, "Не удалось выполнить действие. Попробуй ещё раз.")
+        XCTAssertFalse(model.feedback?.text.contains("SECRET_API_KEY") ?? true)
+        XCTAssertFalse(model.feedback?.text.contains("SECRET_SOURCE_TEXT") ?? true)
+    }
+
+    func testMostRecentSettingsErrorIsShownAndRecoveredWarningsClear() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let loginService = FakeSettingsLoginItemService()
+        loginService.registerError = NSError(
+            domain: "com.apple.ServiceManagement",
+            code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "RAW_SYSTEM_ERROR_SECRET"]
+        )
+        let checker = ControlledConnectionChecker()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: MemoryCredentialStore(),
+            connectionChecker: checker,
+            loginItem: LoginItemController(service: loginService)
+        )
+        await model.waitForInitialLoad()
+
+        model.setLoginItemEnabled(true)
+        XCTAssertEqual(model.loginItemStatus, .disabled)
+        XCTAssertEqual(model.feedback?.text, "Не удалось выполнить действие. Попробуй ещё раз.")
+        XCTAssertEqual(model.feedback?.isError, true)
+        XCTAssertFalse(model.feedback?.text.contains("RAW_SYSTEM_ERROR_SECRET") ?? true)
+
+        model.draftModel = ""
+        let close = await model.save()
+        XCTAssertFalse(close)
+        XCTAssertEqual(model.saveState, .failure("Укажи модель."))
+        XCTAssertEqual(model.feedback?.text, "Укажи модель.")
+        XCTAssertFalse(model.feedback?.text.contains("RAW_SYSTEM_ERROR_SECRET") ?? true)
+
+        model.draftModel = "valid/model"
+        model.draftAPIKey = "draft-key"
+        model.checkConnection()
+        let startedFailureCheck = await waitForConnectionCallCount(1, checker: checker)
+        XCTAssertTrue(startedFailureCheck)
+        await checker.fail(call: 0, with: APIError.unauthorized)
+        await waitForConnectionState(
+            .failure(APIError.unauthorized.localizedDescription),
+            model: model
+        )
+        XCTAssertEqual(model.feedback?.text, APIError.unauthorized.localizedDescription)
+        XCTAssertEqual(model.feedback?.isError, true)
+        XCTAssertFalse(model.feedback?.text.contains("RAW_SYSTEM_ERROR_SECRET") ?? true)
+
+        model.checkConnection()
+        let startedRetry = await waitForConnectionCallCount(2, checker: checker)
+        XCTAssertTrue(startedRetry)
+        await checker.succeed(call: 1)
+        await waitForConnectionState(.success, model: model)
+        XCTAssertEqual(model.feedback?.text, "Не удалось выполнить действие. Попробуй ещё раз.")
+        XCTAssertFalse(model.feedback?.text.contains("RAW_SYSTEM_ERROR_SECRET") ?? true)
+
+        loginService.status = .enabled
+        model.refreshLoginItemStatus()
+        XCTAssertEqual(model.loginItemStatus, .enabled)
+        XCTAssertNil(model.loginItemMessage)
+        XCTAssertNil(model.feedback)
+    }
+
+    func testActiveCredentialWarningStaysVisibleUntilReadRecovers() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: FailingOnceCredentialStore(),
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await model.waitForInitialLoad()
+        let keychainMessage = CredentialStoreError.keychainFailure(-25293).localizedDescription
+        XCTAssertEqual(model.feedback?.text, keychainMessage)
+        XCTAssertEqual(model.feedback?.isError, true)
+
+        model.draftModel = ""
+        await model.save()
+        XCTAssertEqual(model.feedback?.text, "Укажи модель.")
+
+        model.draftModel = "corrected/model"
+        XCTAssertEqual(model.feedback?.text, keychainMessage)
+
+        model.discardDraftChanges()
+        await model.waitForInitialLoad()
+        XCTAssertNil(model.loadMessage)
+        XCTAssertNil(model.feedback)
     }
 
     func testRequiresApprovalIsShownAsEnabledAndCanBeDisabled() async {
@@ -1952,12 +2042,20 @@ private struct SensitiveConnectionError: LocalizedError {
 @MainActor
 private final class FakeSettingsLoginItemService: LoginItemServicing {
     var status: LoginItemController.Status = .disabled
+    var registerError: (any Error)?
+    var unregisterError: (any Error)?
 
     func register() throws {
+        if let registerError {
+            throw registerError
+        }
         status = .enabled
     }
 
     func unregister() throws {
+        if let unregisterError {
+            throw unregisterError
+        }
         status = .disabled
     }
 
@@ -2032,6 +2130,24 @@ private actor RecordingResetCredentials: AsyncCredentialStoring {
     func recordedSaves() -> [SaveCall] {
         saves
     }
+}
+
+private actor FailingOnceCredentialStore: AsyncCredentialStoring {
+    private var failed = false
+
+    func apiKey(for providerURL: URL) async throws -> String? {
+        if !failed {
+            failed = true
+            throw CredentialStoreError.keychainFailure(-25293)
+        }
+        return "stored-key"
+    }
+
+    func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) throws {
+        operation.markStarted()
+    }
+
+    func deleteAPIKey(operation: CredentialWriteOperation) throws {}
 }
 
 private actor ControlledSettingsCredentials: AsyncCredentialStoring {

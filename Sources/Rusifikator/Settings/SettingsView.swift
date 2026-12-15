@@ -47,6 +47,11 @@ final class SettingsViewModel {
         case failure(String)
     }
 
+    struct Feedback: Equatable {
+        let text: String
+        let isError: Bool
+    }
+
     var draftProviderURL: String {
         didSet {
             draftDidChange()
@@ -107,6 +112,13 @@ final class SettingsViewModel {
     @ObservationIgnored private var activeWrite: CredentialWriteOperation?
     @ObservationIgnored private var saveWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var settingsPresentationGeneration = 0
+    @ObservationIgnored private var feedbackOrder = 0
+    @ObservationIgnored private var loadMessageOrder = 0
+    @ObservationIgnored private var loginItemMessageOrder = 0
+    @ObservationIgnored private var connectionFailureOrder = 0
+    @ObservationIgnored private var saveFailureOrder = 0
+    @ObservationIgnored private var saveSuccessOrder = 0
+    @ObservationIgnored private var failedLoginItemTarget: Bool?
 
     init(
         store: SettingsStore = SettingsStore(),
@@ -222,11 +234,14 @@ final class SettingsViewModel {
                 draftAPIKey = effectiveKey
             }
             saveState = unchanged ? .success : .idle
+            if unchanged {
+                saveSuccessOrder = nextFeedbackOrder()
+            }
             return unchanged
                 && !isShuttingDown
                 && presentationGeneration == settingsPresentationGeneration
         } catch {
-            saveState = .failure(Self.userMessage(for: error))
+            failSave(error)
             return false
         }
     }
@@ -240,7 +255,7 @@ final class SettingsViewModel {
         do {
             values = try validatedDraft()
         } catch {
-            connectionState = .failure(Self.userMessage(for: error))
+            failConnection(error)
             return
         }
 
@@ -248,7 +263,7 @@ final class SettingsViewModel {
         do {
             key = try validatedDraftAPIKey(for: values.url)
         } catch {
-            connectionState = .failure(Self.userMessage(for: error))
+            failConnection(error)
             return
         }
         let connectionDraft = currentConnectionDraft
@@ -307,8 +322,11 @@ final class SettingsViewModel {
             }
             loadMessage = nil
             saveState = unchanged && keyUnchanged ? .success : .idle
+            if unchanged && keyUnchanged {
+                saveSuccessOrder = nextFeedbackOrder()
+            }
         } catch {
-            saveState = .failure(Self.userMessage(for: error))
+            failSave(error)
         }
     }
 
@@ -370,6 +388,7 @@ final class SettingsViewModel {
         invalidateCredentialLoad()
         guard !isShuttingDown, let url = URL(string: store.providerURLString) else {
             loadMessage = APIError.invalidURL.localizedDescription
+            loadMessageOrder = nextFeedbackOrder()
             return
         }
         let keyGeneration = draftAPIKeyGeneration
@@ -397,16 +416,22 @@ final class SettingsViewModel {
             case let .failure(error):
                 self.currentAPIKey = ""
                 self.loadMessage = Self.userMessage(for: error)
+                self.loadMessageOrder = self.nextFeedbackOrder()
             }
         }
     }
 
     func refreshLoginItemStatus() {
         let status = loginItem.status
-        guard loginItemStatus != status else {
-            return
+        if loginItemStatus != status {
+            loginItemStatus = status
         }
-        loginItemStatus = status
+        if loginItemMessage != nil,
+           let target = failedLoginItemTarget,
+           Self.loginItemStatus(status, satisfiesEnabled: target) {
+            loginItemMessage = nil
+            failedLoginItemTarget = nil
+        }
     }
 
     func setLoginItemEnabled(_ enabled: Bool) {
@@ -414,9 +439,12 @@ final class SettingsViewModel {
             try loginItem.setEnabled(enabled)
             loginItemStatus = loginItem.status
             loginItemMessage = nil
+            failedLoginItemTarget = nil
         } catch {
             loginItemStatus = loginItem.status
             loginItemMessage = Self.userMessage(for: error)
+            loginItemMessageOrder = nextFeedbackOrder()
+            failedLoginItemTarget = enabled
         }
     }
 
@@ -513,6 +541,58 @@ final class SettingsViewModel {
         activeConnectionCheckID = nil
         connectionTask = nil
         connectionState = state
+        if case .failure = state {
+            connectionFailureOrder = nextFeedbackOrder()
+        }
+    }
+
+    private func failConnection(_ error: any Error) {
+        connectionState = .failure(Self.userMessage(for: error))
+        connectionFailureOrder = nextFeedbackOrder()
+    }
+
+    private func failSave(_ error: any Error) {
+        saveState = .failure(Self.userMessage(for: error))
+        saveFailureOrder = nextFeedbackOrder()
+    }
+
+    private func nextFeedbackOrder() -> Int {
+        feedbackOrder += 1
+        return feedbackOrder
+    }
+
+    private static func loginItemStatus(
+        _ status: LoginItemController.Status,
+        satisfiesEnabled enabled: Bool
+    ) -> Bool {
+        if enabled {
+            return status == .enabled || status == .requiresApproval
+        }
+        return status == .disabled
+    }
+
+    var feedback: Feedback? {
+        var latest: (order: Int, feedback: Feedback)?
+        func consider(_ order: Int, _ text: String, isError: Bool) {
+            if latest == nil || order > latest!.order {
+                latest = (order, Feedback(text: text, isError: isError))
+            }
+        }
+        if let message = loadMessage {
+            consider(loadMessageOrder, message, isError: true)
+        }
+        if let message = loginItemMessage {
+            consider(loginItemMessageOrder, message, isError: true)
+        }
+        if case let .failure(message) = connectionState {
+            consider(connectionFailureOrder, message, isError: true)
+        }
+        if case let .failure(message) = saveState {
+            consider(saveFailureOrder, message, isError: true)
+        } else if saveState == .success {
+            consider(saveSuccessOrder, "Настройки сохранены.", isError: false)
+        }
+        return latest?.feedback
     }
 
     private static func userMessage(for error: any Error) -> String {
@@ -975,22 +1055,8 @@ struct SettingsView: View {
     }
 
     private var settingsFeedback: (text: String, color: Color)? {
-        if let message = model.loadMessage {
-            return (message, AppTheme.danger)
-        }
-        if let message = model.loginItemMessage {
-            return (message, AppTheme.danger)
-        }
-        if case let .failure(message) = model.connectionState {
-            return (message, AppTheme.danger)
-        }
-        if case let .failure(message) = model.saveState {
-            return (message, AppTheme.danger)
-        }
-        if model.saveState == .success {
-            return ("Настройки сохранены.", AppTheme.accent)
-        }
-        return nil
+        guard let feedback = model.feedback else { return nil }
+        return (feedback.text, feedback.isError ? AppTheme.danger : AppTheme.accent)
     }
 }
 
