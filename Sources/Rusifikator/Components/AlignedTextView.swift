@@ -20,6 +20,8 @@ struct AlignedTextView: NSViewRepresentable {
     let isSelectable: Bool
     let preservesScrollPosition: Bool
     let trailingAccessoryButton: TextAccessoryButton?
+    let accessibilityLabel: String?
+    let accessibilityHint: String?
 
     init(
         text: Binding<String>,
@@ -28,7 +30,9 @@ struct AlignedTextView: NSViewRepresentable {
         isEditable: Bool = true,
         isSelectable: Bool = true,
         preservesScrollPosition: Bool = false,
-        trailingAccessoryButton: TextAccessoryButton? = nil
+        trailingAccessoryButton: TextAccessoryButton? = nil,
+        accessibilityLabel: String? = nil,
+        accessibilityHint: String? = nil
     ) {
         _text = text
         _isFocused = isFocused
@@ -37,6 +41,8 @@ struct AlignedTextView: NSViewRepresentable {
         self.isSelectable = isSelectable
         self.preservesScrollPosition = preservesScrollPosition
         self.trailingAccessoryButton = trailingAccessoryButton
+        self.accessibilityLabel = accessibilityLabel
+        self.accessibilityHint = accessibilityHint
     }
 
     func makeCoordinator() -> Coordinator {
@@ -130,6 +136,12 @@ struct AlignedTextView: NSViewRepresentable {
             textView.isSelectable = isSelectable
         }
         textView.setAccessibilityPlaceholderValue(placeholder)
+        if textView.accessibilityLabel() != accessibilityLabel {
+            textView.setAccessibilityLabel(accessibilityLabel)
+        }
+        if textView.accessibilityHelp() != accessibilityHint {
+            textView.setAccessibilityHelp(accessibilityHint)
+        }
 
         if container.placeholderLabel.stringValue != placeholder {
             container.placeholderLabel.stringValue = placeholder
@@ -234,6 +246,7 @@ final class AlignedTextContainer: NSView {
         placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
         placeholderLabel.lineBreakMode = .byTruncatingTail
         placeholderLabel.maximumNumberOfLines = 1
+        placeholderLabel.setAccessibilityElement(false)
 
         addSubview(scrollView)
         addSubview(placeholderLabel)
@@ -425,5 +438,11 @@ final class AccessoryAwareTextView: NSTextView {
 final class PassthroughLabel: NSTextField {
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
+    }
+
+    /// Подсказка уже озвучивается как placeholder текстового поля,
+    /// поэтому отдельный NSTextField не должен попадать в дерево доступности.
+    nonisolated override func accessibilityChildren() -> [Any]? {
+        []
     }
 }

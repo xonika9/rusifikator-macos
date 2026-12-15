@@ -568,6 +568,7 @@ struct SettingsView: View {
                             TextField("https://example.com/v1", text: $model.draftProviderURL)
                                 .textContentType(.URL)
                         )
+                        .accessibilityLabel("Адрес API")
                         .accessibilityHint("HTTPS-адрес OpenAI-совместимого сервера")
                     }
 

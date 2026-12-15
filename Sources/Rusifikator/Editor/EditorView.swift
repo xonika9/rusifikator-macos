@@ -98,7 +98,9 @@ struct EditorView: View {
             isEditable: editor.isSourceEditable,
             trailingAccessoryButton: editor.source.isEmpty
                 ? nil
-                : Self.accessoryButton(isEnabled: clearIsAvailable)
+                : Self.accessoryButton(isEnabled: clearIsAvailable),
+            accessibilityLabel: "Исходная расшифровка",
+            accessibilityHint: "Вставь текст, который нужно обработать"
         )
         .overlay(alignment: .topTrailing) {
             Button {
@@ -130,8 +132,6 @@ struct EditorView: View {
                     lineWidth: sourceIsFocused ? 1.5 : 1
                 )
         }
-        .accessibilityLabel("Исходная расшифровка")
-        .accessibilityHint("Вставь текст, который нужно обработать")
     }
 
     private var primaryAction: some View {
@@ -276,7 +276,6 @@ struct EditorView: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(AppTheme.danger.opacity(0.16), lineWidth: 1)
         }
-        .accessibilityElement(children: .combine)
     }
 
     private var cancelledResult: some View {
@@ -307,7 +306,10 @@ struct EditorView: View {
             preservesScrollPosition: true,
             trailingAccessoryButton: Self.accessoryButton(
                 isEnabled: editor.canCopy
-            )
+            ),
+            accessibilityLabel: editor.canCopy
+                ? "Готовый текст"
+                : "Предварительный текст, копирование недоступно"
         )
         .overlay(alignment: .topTrailing) {
             Group {
@@ -340,7 +342,6 @@ struct EditorView: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(AppTheme.line, lineWidth: 1)
         }
-        .accessibilityLabel(editor.canCopy ? "Готовый текст" : "Предварительный текст, копирование недоступно")
     }
 
     @ViewBuilder

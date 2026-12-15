@@ -45,6 +45,7 @@ final class EditorResultSurfaceTests: XCTestCase {
         XCTAssertEqual(readsAfterSubmit, 1)
         await api.preview(body)
         let preview = try await waitForText(body, in: host)
+        XCTAssertEqual(preview.accessibilityLabel(), "Предварительный текст, копирование недоступно")
         let previewScroll = try XCTUnwrap(preview.enclosingScrollView)
         let viewport = previewScroll.contentView.bounds.size
         XCTAssertFalse(preview.isSelectable)
@@ -63,6 +64,7 @@ final class EditorResultSurfaceTests: XCTestCase {
         await api.finish(confirmed)
         try await waitUntil(in: host) { editor.state == .success && self.textViews(in: host).contains { $0.string == confirmed && $0.isSelectable } }
         let final = try XCTUnwrap(textViews(in: host).first { $0.string == confirmed })
+        XCTAssertEqual(final.accessibilityLabel(), "Готовый текст")
         let finalScroll = try XCTUnwrap(final.enclosingScrollView)
         XCTAssertEqual(finalScroll.contentView.bounds.size, viewport, "Completion must not enlarge the text viewport")
         XCTAssertEqual(finalScroll.contentView.bounds.origin.y, origin.y, accuracy: 0.5, "Completion must retain the reader's scroll position")

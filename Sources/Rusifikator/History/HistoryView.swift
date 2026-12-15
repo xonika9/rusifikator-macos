@@ -408,7 +408,8 @@ struct HistoryDetailView: View {
     private func readOnlySurface(text: String) -> some View {
         AlignedTextView(
             text: .constant(text),
-            isEditable: false
+            isEditable: false,
+            accessibilityLabel: "Расшифровка"
         )
         .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -429,7 +430,8 @@ struct HistoryDetailView: View {
                 ),
                 inset: TextSurfaceAccessory.inset,
                 isEnabled: true
-            )
+            ),
+            accessibilityLabel: "Готовый текст"
         )
         .overlay(alignment: .topTrailing) {
             CopyTextButton(
