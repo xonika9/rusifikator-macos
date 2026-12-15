@@ -26,6 +26,8 @@ TEST_SIGNATURE = (
 
 
 class ReleaseScriptTests(unittest.TestCase):
+    dmg_name = "Rusifikator-26.11.22.1.dmg"
+
     @classmethod
     def setUpClass(cls):
         binaries = tempfile.TemporaryDirectory(prefix="rusifikator-stub-binaries-")
@@ -153,24 +155,66 @@ class ReleaseScriptTests(unittest.TestCase):
         info.write_bytes(plistlib.dumps(values))
         self.sign(app)
 
-    def write_checksums(self, directory):
-        image = directory / "Rusifikator-26.11.22.1.dmg"
-        appcast = directory / "appcast.xml"
+    def appcast_xml(self, directory, signature=TEST_SIGNATURE):
+        length = (directory / self.dmg_name).stat().st_size
+        url = (
+            "https://github.com/xonika9/rusifikator-macos/releases/download/"
+            "v26.11.22.1/Rusifikator-26.11.22.1.dmg"
+        )
+        return f'''<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Rusifikator</title>
+    <link>https://github.com/xonika9/rusifikator-macos</link>
+    <sparkle:releaseNotesLink>https://github.com/xonika9/rusifikator-macos/blob/main/CHANGELOG.md</sparkle:releaseNotesLink>
+    <item>
+      <title>Rusifikator 26.11.22.1</title>
+      <sparkle:version>26.11.22.1</sparkle:version>
+      <sparkle:shortVersionString>26.11.22.1</sparkle:shortVersionString>
+      <enclosure url="{url}" length="{length}" type="application/octet-stream" sparkle:edSignature="{signature}" />
+    </item>
+  </channel>
+</rss>
+'''
+
+    def write_checksums(self, directory, order=None):
+        names = order or (self.dmg_name, "appcast.xml")
+        paths = {
+            self.dmg_name: directory / self.dmg_name,
+            "appcast.xml": directory / "appcast.xml",
+        }
         (directory / "SHA256SUMS").write_text("".join(
-            hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name + "\n"
-            for path in (image, appcast)
+            hashlib.sha256(paths[name].read_bytes()).hexdigest() + "  " + name + "\n"
+            for name in names
         ))
 
-    def make_artifacts(self, directory, signature=TEST_SIGNATURE):
-        directory.mkdir(parents=True)
-        image = directory / "Rusifikator-26.11.22.1.dmg"
-        image.write_text(TEST_MESSAGE)
-        appcast = directory / "appcast.xml"
-        appcast.write_text(f'''<sparkle:version>26.11.22.1</sparkle:version>
-<sparkle:shortVersionString>26.11.22.1</sparkle:shortVersionString>
-<enclosure url="https://github.com/xonika9/rusifikator-macos/releases/download/v26.11.22.1/Rusifikator-26.11.22.1.dmg" sparkle:edSignature="{signature}" />
-''')
+    def write_appcast(self, directory, xml):
+        (directory / "appcast.xml").write_text(xml)
         self.write_checksums(directory)
+
+    def make_artifacts(self, directory, signature=TEST_SIGNATURE):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / self.dmg_name).write_text(TEST_MESSAGE)
+        self.write_appcast(directory, self.appcast_xml(directory, signature=signature))
+
+    def artifact_modes(self):
+        local = self.root / "dist/release"
+        downloaded = self.root / "downloaded release"
+        self.make_artifacts(local)
+        (local / "RELEASE_NOTES.md").write_text("Fixture notes\n")
+        self.make_artifacts(downloaded)
+        return (
+            ("local", local, ()),
+            ("downloaded", downloaded, (downloaded,)),
+        )
+
+    def assert_verification_fails_in_both_modes(self, mutate, reason):
+        for mode, directory, arguments in self.artifact_modes():
+            with self.subTest(mode=mode):
+                mutate(directory)
+                result = self.run_script("verify-release-artifacts.sh", *arguments)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
 
     def prepare_release_check_repo(self, swift_script="#!/bin/sh\nexit 0\n",
                                    write_changelog=True):
@@ -592,6 +636,192 @@ class ReleaseScriptTests(unittest.TestCase):
                 self.assertNotIn("Static checks passed", result.stdout)
                 for message in messages:
                     self.assertIn(message, result.stderr)
+
+    def test_varied_xml_formatting_and_checksum_order_pass_in_both_modes(self):
+        for mode, directory, arguments in self.artifact_modes():
+            length = (directory / self.dmg_name).stat().st_size
+            formatted = f"""<?xml version='1.0' encoding='UTF-8'?>
+<rss version='2.0'
+     xmlns:sparkle='http://www.andymatuschak.org/xml-namespaces/sparkle'>
+  <channel>
+    <link>
+      https://github.com/xonika9/rusifikator-macos
+    </link>
+    <item>
+      <sparkle:shortVersionString>
+        26.11.22.1
+      </sparkle:shortVersionString>
+      <sparkle:version>26.11.22.1</sparkle:version>
+      <enclosure
+        type='application/octet-stream'
+        sparkle:edSignature='{TEST_SIGNATURE}'
+        length='{length}'
+        url='https://github.com/xonika9/rusifikator-macos/releases/download/v26.11.22.1/Rusifikator-26.11.22.1.dmg' />
+    </item>
+  </channel>
+</rss>
+"""
+            self.write_appcast(directory, formatted)
+            for order in (
+                (self.dmg_name, "appcast.xml"),
+                ("appcast.xml", self.dmg_name),
+            ):
+                with self.subTest(mode=mode, order=order):
+                    self.write_checksums(directory, order=order)
+                    result = self.run_script("verify-release-artifacts.sh", *arguments)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_fields_split_across_two_items_are_rejected(self):
+        def mutate(directory):
+            xml = self.appcast_xml(directory).replace(
+                "<enclosure ",
+                "</item>\n    <item>\n      <enclosure ",
+                1,
+            )
+            self.write_appcast(directory, xml)
+
+        self.assert_verification_fails_in_both_modes(mutate, "exactly one update <item>")
+
+    def test_false_match_inside_xml_comment_is_rejected(self):
+        def mutate(directory):
+            xml = self.appcast_xml(directory).replace(
+                "<sparkle:version>26.11.22.1</sparkle:version>",
+                "<!-- <sparkle:version>26.11.22.1</sparkle:version> -->\n"
+                "      <sparkle:version>26.11.1.1</sparkle:version>",
+                1,
+            )
+            self.write_appcast(directory, xml)
+
+        self.assert_verification_fails_in_both_modes(
+            mutate, "does not describe version 26.11.22.1"
+        )
+
+    def test_malformed_appcast_xml_is_rejected(self):
+        def mutate(directory):
+            xml = self.appcast_xml(directory).replace("</channel>", "", 1)
+            self.write_appcast(directory, xml)
+
+        self.assert_verification_fails_in_both_modes(mutate, "not valid XML")
+
+    def test_plain_http_links_are_rejected(self):
+        def mutate_download(directory):
+            xml = self.appcast_xml(directory).replace(
+                'url="https://', 'url="http://', 1
+            )
+            self.write_appcast(directory, xml)
+
+        def mutate_release_notes(directory):
+            xml = self.appcast_xml(directory).replace(
+                "<sparkle:releaseNotesLink>https://",
+                "<sparkle:releaseNotesLink>http://",
+                1,
+            )
+            self.write_appcast(directory, xml)
+
+        for label, mutate in (
+            ("download", mutate_download),
+            ("release notes", mutate_release_notes),
+        ):
+            with self.subTest(link=label):
+                self.assert_verification_fails_in_both_modes(
+                    mutate, "plain HTTP address"
+                )
+
+    def test_enclosure_url_and_byte_length_must_match_exactly(self):
+        def mutate_url(directory):
+            xml = self.appcast_xml(directory).replace(
+                "/v26.11.22.1/Rusifikator-26.11.22.1.dmg",
+                "/v26.11.22.2/Rusifikator-26.11.22.2.dmg",
+                1,
+            )
+            self.write_appcast(directory, xml)
+
+        def mutate_length(directory):
+            length = (directory / self.dmg_name).stat().st_size
+            xml = self.appcast_xml(directory).replace(
+                f'length="{length}"', f'length="{length + 1}"', 1
+            )
+            self.write_appcast(directory, xml)
+
+        for label, mutate, reason in (
+            ("url", mutate_url, "does not point at"),
+            ("length", mutate_length, "does not match disk image size"),
+        ):
+            with self.subTest(field=label):
+                self.assert_verification_fails_in_both_modes(mutate, reason)
+
+    def test_two_matching_enclosures_are_rejected(self):
+        def mutate(directory):
+            xml = self.appcast_xml(directory)
+            start = xml.index("<enclosure ")
+            end = xml.index("/>", start) + 2
+            enclosure = xml[start:end]
+            self.write_appcast(directory, xml.replace(enclosure, enclosure + "\n      " + enclosure, 1))
+
+        self.assert_verification_fails_in_both_modes(
+            mutate, "exactly one enclosure; found 2"
+        )
+
+    def test_checksum_set_must_contain_exactly_the_expected_entries_in_both_modes(self):
+        def without(name):
+            def mutate(directory):
+                checksums = directory / "SHA256SUMS"
+                lines = checksums.read_text().splitlines()
+                checksums.write_text("".join(
+                    line + "\n" for line in lines if not line.endswith("  " + name)
+                ))
+            return mutate
+
+        def extra(directory):
+            checksums = directory / "SHA256SUMS"
+            checksums.write_text(checksums.read_text() + "0" * 64 + "  extra.txt\n")
+
+        def duplicate(directory):
+            checksums = directory / "SHA256SUMS"
+            lines = checksums.read_text().splitlines()
+            checksums.write_text("\n".join(lines + [lines[0]]) + "\n")
+
+        def malformed(directory):
+            checksums = directory / "SHA256SUMS"
+            lines = checksums.read_text().splitlines()
+            lines[0] = "not-a-checksum  " + self.dmg_name
+            checksums.write_text("\n".join(lines) + "\n")
+
+        def wrong_digest(directory):
+            checksums = directory / "SHA256SUMS"
+            lines = checksums.read_text().splitlines()
+            _, name = lines[0].split("  ", 1)
+            lines[0] = "0" * 64 + "  " + name
+            checksums.write_text("\n".join(lines) + "\n")
+
+        for label, mutate, reason in (
+            ("missing appcast", without("appcast.xml"), "missing an entry for: appcast.xml"),
+            ("missing dmg", without(self.dmg_name), "missing an entry for: " + self.dmg_name),
+            ("extra", extra, "unexpected extra entry: extra.txt"),
+            ("duplicate", duplicate, "duplicate entry for: " + self.dmg_name),
+            ("malformed", malformed, "malformed entry on line 1"),
+            ("wrong digest", wrong_digest, "Checksums do not match the artifacts"),
+        ):
+            with self.subTest(case=label):
+                self.assert_verification_fails_in_both_modes(mutate, reason)
+
+    def test_checksum_entries_are_validated_before_shasum_runs(self):
+        fake_bin = self.root / "fake-bin"
+        fake_bin.mkdir()
+        marker = self.root / "shasum-ran"
+        self.write_executable(
+            fake_bin / "shasum", f"#!/bin/sh\ntouch '{marker}'\nexit 0\n"
+        )
+        env = dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"])
+        for mode, directory, arguments in self.artifact_modes():
+            with self.subTest(mode=mode):
+                (directory / "SHA256SUMS").write_text("not a checksum line\n")
+                result = self.run_script(
+                    "verify-release-artifacts.sh", *arguments, env=env
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("malformed entry on line 1", result.stderr)
+                self.assertFalse(marker.exists())
 
 
 if __name__ == "__main__":

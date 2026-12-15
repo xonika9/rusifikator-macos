@@ -33,25 +33,116 @@ elif (( $# == 0 )); then
   fail "Release notes are missing: $release_notes_path"
 fi
 
-appcast=$(<"$appcast_path")
-
 [[ "$feed_url" == https://* ]] || fail "Update feed must be HTTPS: $feed_url"
 [[ -n "$public_ed_key" ]] || fail "SUPublicEDKey is not set in the application"
 
-[[ "$appcast" == *"<sparkle:version>$canonical_version</sparkle:version>"* ]] \
-  || fail "Update metadata does not describe version $canonical_version"
-[[ "$appcast" == *"<sparkle:shortVersionString>$display_version</sparkle:shortVersionString>"* ]] \
-  || fail "Update metadata does not show version $display_version"
-[[ "$appcast" == *"$download_url_prefix$dmg_name"* ]] \
-  || fail "Update metadata does not point at $download_url_prefix$dmg_name"
-[[ "$appcast" == *'sparkle:edSignature="'* ]] \
-  || fail "Update metadata carries no EdDSA signature"
+signature=$(python3 - \
+  "$appcast_path" "$checksums_path" "$dmg_path" "$dmg_name" \
+  "$canonical_version" "$display_version" "$download_url_prefix$dmg_name" <<'PY'
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
 
-# Every download the application can be sent to has to be HTTPS.
-insecure=$(grep -o 'url="http://[^"]*"' "$appcast_path" || true)
-[[ -z "$insecure" ]] || fail "Update metadata contains a plain HTTP address: $insecure"
+(
+    appcast_path, checksums_path, dmg_path, dmg_name,
+    canonical_version, display_version, expected_url,
+) = sys.argv[1:]
+SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
 
-signature=$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' "$appcast_path" | head -1)
+
+def reject(message):
+    print(message, file=sys.stderr)
+    raise SystemExit(1)
+
+
+try:
+    root = ET.parse(appcast_path).getroot()
+except ET.ParseError as error:
+    reject(f"Update metadata is not valid XML: {error}")
+if root.tag != "rss":
+    reject("Update metadata root element must be <rss>")
+channels = root.findall("channel")
+if len(channels) != 1:
+    reject(f"Update metadata must contain exactly one <channel>; found {len(channels)}")
+items = channels[0].findall("item")
+if len(items) != 1:
+    reject(f"Update metadata must contain exactly one update <item>; found {len(items)}")
+item = items[0]
+
+
+def single_child_text(tag, description):
+    matches = item.findall(tag)
+    if len(matches) != 1:
+        reject(f"Update metadata must contain exactly one {description}; found {len(matches)}")
+    return (matches[0].text or "").strip()
+
+
+if single_child_text(SPARKLE + "version", "sparkle:version element") != canonical_version:
+    reject(f"Update metadata does not describe version {canonical_version}")
+if single_child_text(SPARKLE + "shortVersionString", "sparkle:shortVersionString element") != display_version:
+    reject(f"Update metadata does not show version {display_version}")
+
+
+def check_https(link):
+    if link.startswith("http://"):
+        reject(f"Update metadata contains a plain HTTP address: {link}")
+    if link and not link.startswith("https://"):
+        reject(f"Update metadata link is not HTTPS: {link}")
+
+
+# XML namespace declarations are not attributes or link text here, so the
+# Sparkle namespace URI is not mistaken for a plain HTTP link.
+for element in root.iter():
+    for name, value in element.attrib.items():
+        local_name = name.rsplit("}", 1)[-1]
+        if local_name in {"url", "href"} or local_name.lower().endswith("link"):
+            check_https(value.strip())
+    local_element = element.tag.rsplit("}", 1)[-1]
+    if local_element == "link" or local_element.lower().endswith("link"):
+        check_https((element.text or "").strip())
+
+enclosures = item.findall("enclosure")
+if len(enclosures) != 1:
+    reject(f"Update metadata must contain exactly one enclosure; found {len(enclosures)}")
+enclosure = enclosures[0]
+enclosure_url = enclosure.get("url", "").strip()
+if enclosure_url != expected_url:
+    reject(f"Update metadata does not point at {expected_url}")
+expected_length = str(Path(dmg_path).stat().st_size)
+declared_length = enclosure.get("length", "").strip()
+if declared_length != expected_length:
+    reject(
+        f"Update metadata enclosure length {declared_length!r} "
+        f"does not match disk image size {expected_length}"
+    )
+signature = enclosure.get(SPARKLE + "edSignature", "").strip()
+if not signature:
+    reject("Update metadata carries no EdDSA signature")
+
+try:
+    checksums = Path(checksums_path).read_text(encoding="utf-8")
+except (OSError, UnicodeDecodeError) as error:
+    reject(f"Checksums could not be read: {error}")
+if not checksums:
+    reject("Checksums file is empty")
+expected_files = {dmg_name, "appcast.xml"}
+seen = {}
+for number, line in enumerate(checksums.splitlines(), start=1):
+    match = re.fullmatch(r"([0-9A-Fa-f]{64}) [ *](.+)", line)
+    if match is None:
+        reject(f"Checksums contain a malformed entry on line {number}")
+    name = match.group(2)
+    if name not in expected_files:
+        reject(f"Checksums contain an unexpected extra entry: {name}")
+    if name in seen:
+        reject(f"Checksums contain a duplicate entry for: {name}")
+    seen[name] = match.group(1)
+for name in sorted(expected_files - set(seen)):
+    reject(f"Checksums are missing an entry for: {name}")
+print(signature)
+PY
+) || exit 1
 [[ -n "$signature" ]] || fail "Could not read the EdDSA signature"
 
 [[ -x "$sparkle_tools/sign_update" ]] || fail "Signature verifier is missing: sign_update. Run 'swift build' first."
