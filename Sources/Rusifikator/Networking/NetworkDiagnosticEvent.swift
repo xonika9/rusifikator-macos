@@ -3,8 +3,6 @@ import Foundation
 enum NetworkDiagnosticEvent: Equatable, Sendable {
     case started(
         requestCode: String,
-        host: String,
-        model: String,
         timeoutSeconds: Int,
         requestBodyBytes: Int
     )
@@ -21,18 +19,20 @@ enum NetworkDiagnosticEvent: Equatable, Sendable {
         bytesSent: Int64,
         bytesReceived: Int64
     )
+    case finished(
+        requestCode: String,
+        outcome: NetworkDiagnosticOutcome,
+        durationMilliseconds: Int
+    )
 
     var message: String {
         switch self {
         case let .started(
             requestCode,
-            host,
-            model,
             timeoutSeconds,
             requestBodyBytes
         ):
-            "Request \(requestCode) started; host=\(Self.singleLine(host)); "
-                + "model=\(Self.singleLine(model)); timeout=\(timeoutSeconds)s; "
+            "Request \(requestCode) started; timeout=\(timeoutSeconds)s; "
                 + "requestBody=\(requestBodyBytes)B"
         case let .response(requestCode, statusCode, expectedBodyBytes):
             "Request \(requestCode) received HTTP \(statusCode); "
@@ -53,6 +53,9 @@ enum NetworkDiagnosticEvent: Equatable, Sendable {
                 "Request \(requestCode) transport completed; "
                     + "sent=\(bytesSent)B; received=\(bytesReceived)B"
             }
+        case let .finished(requestCode, outcome, durationMilliseconds):
+            "Request \(requestCode) finished; outcome=\(outcome.label); "
+                + "duration=\(durationMilliseconds)ms"
         }
     }
 
@@ -72,6 +75,80 @@ struct NetworkDiagnosticFailure: Equatable, Sendable {
     let domain: String
     let code: Int
     let description: String
+}
+
+enum NetworkDiagnosticOutcome: Equatable, Sendable {
+    case success
+    case missingAPIKey
+    case invalidURL
+    case unauthorized
+    case forbidden
+    case notFound
+    case httpTimeout
+    case clientTimeout
+    case networkTimeout
+    case secureConnectionFailed
+    case rateLimited
+    case serverError
+    case httpError(Int)
+    case transport
+    case invalidResponse
+    case invalidStreamingResponse
+    case emptyResponse
+    case responseTooLarge
+    case unsafeRedirect
+    case cancelled
+
+    init(_ error: APIError) {
+        switch error {
+        case .missingAPIKey: self = .missingAPIKey
+        case .invalidURL: self = .invalidURL
+        case .unauthorized: self = .unauthorized
+        case .forbidden: self = .forbidden
+        case .notFound: self = .notFound
+        case .httpTimeout: self = .httpTimeout
+        case .clientTimeout: self = .clientTimeout
+        case .networkTimeout: self = .networkTimeout
+        case .secureConnectionFailed: self = .secureConnectionFailed
+        case .rateLimited: self = .rateLimited
+        case .serverError: self = .serverError
+        case let .httpError(statusCode): self = .httpError(statusCode)
+        case .transport: self = .transport
+        case .invalidResponse: self = .invalidResponse
+        case .invalidStreamingResponse: self = .invalidStreamingResponse
+        case .emptyResponse: self = .emptyResponse
+        case .responseTooLarge: self = .responseTooLarge
+        case .unsafeRedirect: self = .unsafeRedirect
+        case .cancelled: self = .cancelled
+        }
+    }
+
+    var isFailure: Bool { self != .success }
+
+    var label: String {
+        switch self {
+        case .success: "success"
+        case .missingAPIKey: "missingAPIKey"
+        case .invalidURL: "invalidURL"
+        case .unauthorized: "unauthorized"
+        case .forbidden: "forbidden"
+        case .notFound: "notFound"
+        case .httpTimeout: "httpTimeout"
+        case .clientTimeout: "clientTimeout"
+        case .networkTimeout: "networkTimeout"
+        case .secureConnectionFailed: "secureConnectionFailed"
+        case .rateLimited: "rateLimited"
+        case .serverError: "serverError"
+        case let .httpError(statusCode): "httpError(\(statusCode))"
+        case .transport: "transport"
+        case .invalidResponse: "invalidResponse"
+        case .invalidStreamingResponse: "invalidStreamingResponse"
+        case .emptyResponse: "emptyResponse"
+        case .responseTooLarge: "responseTooLarge"
+        case .unsafeRedirect: "unsafeRedirect"
+        case .cancelled: "cancelled"
+        }
+    }
 }
 
 enum NetworkMetricsFormatter {

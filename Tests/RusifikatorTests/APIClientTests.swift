@@ -350,7 +350,7 @@ final class APIClientTests: XCTestCase {
     func testSecureConnectionRetryIsIncludedInSafeDiagnostics() async throws {
         let lock = NSLock()
         var requestCount = 0
-        let messages = LockedMessages()
+        let diagnostics = LockedDiagnostics()
         let clock = ManualNetworkClock()
         let sleeps = expectation(description: "Deadline and retry pause installed")
         sleeps.expectedFulfillmentCount = 2
@@ -358,7 +358,7 @@ final class APIClientTests: XCTestCase {
         let client = OpenAICompatibleClient(
             protocolClasses: [URLProtocolStub.self],
             clock: clock,
-            diagnosticSink: { messages.append($0.message) }
+            diagnosticSink: { diagnostics.append($0) }
         )
         URLProtocolStub.handler = { _ in
             let attempt = lock.withLock {
@@ -387,12 +387,17 @@ final class APIClientTests: XCTestCase {
         _ = try await task.value
 
         XCTAssertTrue(
-            messages.values.contains(
+            diagnostics.messages.contains(
                 "Request A1B2C3D4 retrying once after TLS handshake failure; delay=500ms"
             )
         )
-        XCTAssertFalse(messages.values.joined().contains("Секретный текст"))
-        XCTAssertFalse(messages.values.joined().contains("secret-key"))
+        XCTAssertFalse(diagnostics.messages.joined().contains("Секретный текст"))
+        XCTAssertFalse(diagnostics.messages.joined().contains("secret-key"))
+        assertSingleTerminalOutcome(diagnostics.events, expectedOutcome: .success)
+        XCTAssertEqual(
+            diagnostics.events.filter { if case .completed = $0 { return true }; return false }.count,
+            2
+        )
     }
 
     func testTLSRetryKeepsOriginalRequestDeadline() {
@@ -439,10 +444,10 @@ final class APIClientTests: XCTestCase {
     func testNetworkDiagnosticsExposeRawFailureWithoutRequestSecretsOrContent() async throws {
         let secret = "sk-secret-value"
         let transcript = "Секретное содержимое расшифровки"
-        let messages = LockedMessages()
+        let diagnostics = LockedDiagnostics()
         let client = OpenAICompatibleClient(
             protocolClasses: [URLProtocolStub.self],
-            diagnosticSink: { messages.append($0.message) }
+            diagnosticSink: { diagnostics.append($0) }
         )
         URLProtocolStub.handler = { _ in
             throw URLError(.timedOut, userInfo: [NSLocalizedDescriptionKey: "sk-secret-value Секретное содержимое расшифровки"])
@@ -465,7 +470,7 @@ final class APIClientTests: XCTestCase {
             )
         }
 
-        let captured = messages.values
+        let captured = diagnostics.messages
         let combined = captured.joined()
         for message in captured {
             XCTAssertFalse(message.contains(secret))
@@ -473,8 +478,11 @@ final class APIClientTests: XCTestCase {
         }
         XCTAssertTrue(combined.contains("NSURLErrorDomain"))
         XCTAssertTrue(combined.contains("-1001"))
-        XCTAssertTrue(combined.contains("host=example.com"))
-        XCTAssertTrue(combined.contains("model=proxy/model"))
+        XCTAssertFalse(combined.contains("host=example.com"))
+        XCTAssertFalse(combined.contains("model=proxy/model"))
+        XCTAssertFalse(combined.contains("host="))
+        XCTAssertFalse(combined.contains("model="))
+        assertSingleTerminalOutcome(diagnostics.events, expectedOutcome: .networkTimeout)
         URLProtocolStub.handler = { _ in
             throw NSError(
                 domain: "sk-secret-value Секретное содержимое расшифровки",
@@ -495,11 +503,177 @@ final class APIClientTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? APIError, .transport(requestCode: "A1B2C3D4"))
         }
-        for message in messages.values {
+        for message in diagnostics.messages {
             XCTAssertFalse(message.contains(secret))
             XCTAssertFalse(message.contains(transcript))
         }
+        XCTAssertEqual(
+            diagnostics.events.filter { if case .finished = $0 { return true }; return false }.count,
+            2
+        )
+        XCTAssertEqual(
+            diagnostics.events.filter { if case .finished(_, .transport, _) = $0 { return true }; return false }.count,
+            1
+        )
+    }
 
+    func testTerminalOutcomeIsEmittedExactlyOnceForEveryStartedRequest() async throws {
+        enum Scenario: String, CaseIterable {
+            case success
+            case jsonDecodeError
+            case emptyChoices
+            case http401
+            case timeout
+        }
+
+        let modelMarker = "sk-model-marker-7b1f"
+        let hostMarker = "host-marker-4d2a"
+        let keyMarker = "sk-key-marker-9e3c"
+        let transcriptMarker = "transcript-marker-8a6d"
+        let responseMarker = "response-marker-2f5c"
+        let systemErrorMarker = "system-error-marker-6c9e"
+        let baseURL = try XCTUnwrap(URL(string: "https://\(hostMarker).example/v1"))
+
+        for scenario in Scenario.allCases {
+            let diagnostics = LockedDiagnostics()
+            let client = OpenAICompatibleClient(
+                protocolClasses: [URLProtocolStub.self],
+                diagnosticSink: { diagnostics.append($0) }
+            )
+            let expectedOutcome: NetworkDiagnosticOutcome
+            let expectedError: APIError?
+            switch scenario {
+            case .success:
+                URLProtocolStub.handler = { _ in
+                    .json(#"{"choices":[{"message":{"content":"\#(responseMarker)"}}]}"#)
+                }
+                expectedOutcome = .success
+                expectedError = nil
+            case .jsonDecodeError:
+                URLProtocolStub.handler = { _ in
+                    .init(body: Data("\(responseMarker) not-json".utf8))
+                }
+                expectedOutcome = .invalidResponse
+                expectedError = .invalidResponse
+            case .emptyChoices:
+                URLProtocolStub.handler = { _ in
+                    .json(#"{"choices":[],"note":"\#(responseMarker)"}"#)
+                }
+                expectedOutcome = .emptyResponse
+                expectedError = .emptyResponse
+            case .http401:
+                URLProtocolStub.handler = { _ in
+                    .init(statusCode: 401, body: Data(responseMarker.utf8))
+                }
+                expectedOutcome = .unauthorized
+                expectedError = .unauthorized
+            case .timeout:
+                URLProtocolStub.handler = { _ in
+                    throw URLError(
+                        .timedOut,
+                        userInfo: [NSLocalizedDescriptionKey: systemErrorMarker]
+                    )
+                }
+                expectedOutcome = .networkTimeout
+                expectedError = .networkTimeout(requestCode: "A1B2C3D4")
+            }
+
+            var thrownError: (any Error)?
+            do {
+                let result = try await client.clean(
+                    text: transcriptMarker,
+                    baseURL: baseURL,
+                    model: modelMarker,
+                    apiKey: keyMarker,
+                    systemPrompt: "SYSTEM",
+                    requestID: fixedRequestID
+                )
+                XCTAssertNil(expectedError, scenario.rawValue)
+                XCTAssertEqual(result, responseMarker, scenario.rawValue)
+            } catch {
+                thrownError = error
+                XCTAssertEqual(error as? APIError, expectedError, scenario.rawValue)
+            }
+
+            assertSingleTerminalOutcome(
+                diagnostics.events,
+                expectedOutcome: expectedOutcome
+            )
+            var markerSurfaces = diagnostics.messages
+                + diagnostics.events.map { String(describing: $0) }
+            if let thrownError {
+                markerSurfaces.append(String(describing: thrownError))
+                markerSurfaces.append(thrownError.localizedDescription)
+            }
+            for marker in [
+                modelMarker,
+                hostMarker,
+                keyMarker,
+                transcriptMarker,
+                responseMarker,
+                systemErrorMarker
+            ] {
+                for surface in markerSurfaces {
+                    XCTAssertFalse(
+                        surface.contains(marker),
+                        "\(scenario.rawValue) leaked \(marker) in \(surface)"
+                    )
+                }
+            }
+            let startedMessages = diagnostics.messages.filter { $0.contains(" started;") }
+            XCTAssertEqual(startedMessages.count, 1, scenario.rawValue)
+            if let started = startedMessages.first {
+                XCTAssertTrue(
+                    started.hasPrefix("Request A1B2C3D4 started; timeout=90s; requestBody=")
+                )
+                XCTAssertFalse(started.contains("host="))
+                XCTAssertFalse(started.contains("model="))
+            }
+        }
+    }
+
+    func testCancellationEmitsExactlyOneTerminalOutcome() async throws {
+        let lock = NSLock()
+        var requestCount = 0
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        URLProtocolStub.handler = { _ in
+            lock.withLock {
+                requestCount += 1
+            }
+            _ = release.wait(timeout: .now() + 2)
+            return .json(#"{"choices":[{"message":{"content":"Поздно"}}]}"#)
+        }
+        let diagnostics = LockedDiagnostics()
+        let client = OpenAICompatibleClient(
+            protocolClasses: [URLProtocolStub.self],
+            diagnosticSink: { diagnostics.append($0) }
+        )
+        let baseURL = try XCTUnwrap(URL(string: "https://example.com"))
+        let requestID = fixedRequestID
+        let task = Task {
+            try await client.clean(
+                text: "TEXT",
+                baseURL: baseURL,
+                model: "model",
+                apiKey: "key",
+                systemPrompt: "SYSTEM",
+                requestID: requestID
+            )
+        }
+        while lock.withLock({ requestCount }) == 0 {
+            await Task.yield()
+        }
+        task.cancel()
+
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch {
+            XCTAssertEqual(error as? APIError, .cancelled)
+        }
+        XCTAssertEqual(lock.withLock { requestCount }, 1)
+        assertSingleTerminalOutcome(diagnostics.events, expectedOutcome: .cancelled)
     }
 
     func testCancellationIsCategorizedWithoutRetry() async throws {
@@ -813,6 +987,36 @@ final class APIClientTests: XCTestCase {
         catch { XCTAssertEqual(error as? APIError, .cancelled) }
     }
 
+    private func assertSingleTerminalOutcome(
+        _ events: [NetworkDiagnosticEvent],
+        expectedOutcome: NetworkDiagnosticOutcome,
+        expectedRequestCode: String = "A1B2C3D4",
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let startedCount = events.filter {
+            if case .started = $0 { return true }
+            return false
+        }.count
+        XCTAssertEqual(startedCount, 1, file: file, line: line)
+        let finished = events.compactMap { event -> (String, NetworkDiagnosticOutcome, Int, String)? in
+            guard case let .finished(requestCode, outcome, durationMilliseconds) = event else {
+                return nil
+            }
+            return (requestCode, outcome, durationMilliseconds, event.message)
+        }
+        XCTAssertEqual(finished.count, 1, file: file, line: line)
+        guard let terminal = finished.first else { return }
+        XCTAssertEqual(terminal.0, expectedRequestCode, file: file, line: line)
+        XCTAssertEqual(terminal.1, expectedOutcome, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(terminal.2, 0, file: file, line: line)
+        let prefix = "Request \(expectedRequestCode) finished; outcome=\(expectedOutcome.label); duration="
+        XCTAssertTrue(terminal.3.hasPrefix(prefix), terminal.3, file: file, line: line)
+        XCTAssertTrue(terminal.3.hasSuffix("ms"), terminal.3, file: file, line: line)
+        let duration = terminal.3.dropFirst(prefix.count).dropLast(2)
+        XCTAssertNotNil(Int(duration), terminal.3, file: file, line: line)
+    }
+
     private func makeClient(
         clock: any NetworkClock = ContinuousNetworkClock()
     ) -> OpenAICompatibleClient {
@@ -998,6 +1202,25 @@ private func requestBody(_ request: URLRequest) throws -> Data {
         body.append(bytes, count: count)
     }
     return body
+}
+
+private final class LockedDiagnostics: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [NetworkDiagnosticEvent] = []
+
+    var events: [NetworkDiagnosticEvent] {
+        lock.withLock { storage }
+    }
+
+    var messages: [String] {
+        events.map(\.message)
+    }
+
+    func append(_ event: NetworkDiagnosticEvent) {
+        lock.withLock {
+            storage.append(event)
+        }
+    }
 }
 
 private final class LockedMessages: @unchecked Sendable {

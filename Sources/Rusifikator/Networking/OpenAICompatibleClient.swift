@@ -108,108 +108,94 @@ struct OpenAICompatibleClient: Sendable {
         diagnosticSink(
             .started(
                 requestCode: requestCode,
-                host: endpoint.host ?? "-",
-                model: model,
                 timeoutSeconds: Int(timeoutInterval),
                 requestBodyBytes: request.httpBody?.count ?? 0
             )
         )
 
-        let body: ResponseBody
         do {
-            body = try await load(
-                request,
-                allowedOrigin: allowedOrigin,
-                requestCode: requestCode,
-                startedAt: startedAt,
-                timeoutInterval: timeoutInterval,
-                partialPreviewEnabled: partialPreviewEnabled,
-                onPreview: onPreview
-            )
-        } catch let error as APIError {
-            Self.logFailure(
-                error,
-                requestCode: requestCode,
-                startedAt: startedAt
-            )
-            throw error
-        } catch is CancellationError {
-            Self.logFailure(
-                APIError.cancelled,
-                requestCode: requestCode,
-                startedAt: startedAt
-            )
-            throw APIError.cancelled
-        } catch let error as URLError {
-            if error.code == .cancelled {
-                Self.logFailure(
-                    APIError.cancelled,
+            let body: ResponseBody
+            do {
+                body = try await load(
+                    request,
+                    allowedOrigin: allowedOrigin,
                     requestCode: requestCode,
-                    startedAt: startedAt
+                    startedAt: startedAt,
+                    timeoutInterval: timeoutInterval,
+                    partialPreviewEnabled: partialPreviewEnabled,
+                    onPreview: onPreview
                 )
+            } catch let error as APIError {
+                throw error
+            } catch is CancellationError {
                 throw APIError.cancelled
+            } catch let error as URLError {
+                if error.code == .cancelled {
+                    throw APIError.cancelled
+                }
+                if error.code == .timedOut {
+                    throw Self.apiError(
+                        for: error,
+                        elapsedSeconds: Date().timeIntervalSince(startedAt),
+                        timeoutSeconds: Int(timeoutInterval),
+                        requestCode: requestCode
+                    )
+                }
+                if error.code == .secureConnectionFailed {
+                    throw APIError.secureConnectionFailed(requestCode: requestCode)
+                }
+                throw APIError.transport(requestCode: requestCode)
+            } catch {
+                throw APIError.transport(requestCode: requestCode)
             }
-            if error.code == .timedOut {
-                let apiError = Self.apiError(
-                    for: error,
-                    elapsedSeconds: Date().timeIntervalSince(startedAt),
-                    timeoutSeconds: Int(timeoutInterval),
-                    requestCode: requestCode
-                )
-                Self.logFailure(
-                    apiError,
-                    requestCode: requestCode,
-                    startedAt: startedAt
-                )
-                throw apiError
+
+            let content: String
+            switch body {
+            case let .streamed(text):
+                content = text
+            case let .json(data):
+                let response: ChatCompletionResponse
+                do {
+                    response = try JSONDecoder().decode(ChatCompletionResponse.self, from: data)
+                } catch {
+                    throw partialPreviewEnabled ? APIError.invalidStreamingResponse : APIError.invalidResponse
+                }
+                guard let value = response.choices.first?.message.content else {
+                    throw APIError.emptyResponse
+                }
+                content = value
             }
-            let apiError: APIError = error.code == .secureConnectionFailed
-                ? .secureConnectionFailed(requestCode: requestCode)
-                : .transport(requestCode: requestCode)
-            Self.logFailure(
-                apiError,
-                requestCode: requestCode,
-                startedAt: startedAt
-            )
-            throw apiError
+
+            let normalized = Self.normalizeContent(content)
+            guard !normalized.isEmpty else {
+                throw APIError.emptyResponse
+            }
+            emitOutcome(.success, requestCode: requestCode, startedAt: startedAt)
+            return normalized
         } catch {
-            let apiError = APIError.transport(requestCode: requestCode)
-            Self.logFailure(
-                apiError,
+            let apiError = error as? APIError ?? .transport(requestCode: requestCode)
+            emitOutcome(
+                NetworkDiagnosticOutcome(apiError),
                 requestCode: requestCode,
                 startedAt: startedAt
             )
             throw apiError
         }
+    }
 
-        let content: String
-        switch body {
-        case let .streamed(text):
-            content = text
-        case let .json(data):
-            let response: ChatCompletionResponse
-            do { response = try JSONDecoder().decode(ChatCompletionResponse.self, from: data) }
-            catch { throw partialPreviewEnabled ? APIError.invalidStreamingResponse : APIError.invalidResponse }
-            guard let value = response.choices.first?.message.content else { throw APIError.emptyResponse }
-            content = value
-        }
-
-        let normalized = Self.normalizeContent(content)
-        guard !normalized.isEmpty else {
-            Self.logFailure(
-                APIError.emptyResponse,
+    private func emitOutcome(
+        _ outcome: NetworkDiagnosticOutcome,
+        requestCode: String,
+        startedAt: Date
+    ) {
+        let elapsedMilliseconds = max(0, Int(Date().timeIntervalSince(startedAt) * 1_000))
+        diagnosticSink(
+            .finished(
                 requestCode: requestCode,
-                startedAt: startedAt
+                outcome: outcome,
+                durationMilliseconds: elapsedMilliseconds
             )
-            throw APIError.emptyResponse
-        }
-        let elapsedMilliseconds = Int(
-            Date().timeIntervalSince(startedAt) * 1_000
         )
-        Self.logger.info(
-            "Request \(requestCode, privacy: .public) succeeded in \(elapsedMilliseconds, privacy: .public)ms"
-        )
-        return normalized
     }
 
     private func load(
@@ -323,24 +309,17 @@ struct OpenAICompatibleClient: Sendable {
         switch event {
         case .completed(_, .some, _, _):
             logger.error("\(event.message, privacy: .public)")
+        case let .finished(_, outcome, _):
+            if outcome.isFailure {
+                logger.error("\(event.message, privacy: .public)")
+            } else {
+                logger.info("\(event.message, privacy: .public)")
+            }
         case .started, .response, .retryingTLS, .metrics:
             logger.info("\(event.message, privacy: .public)")
         case .completed:
             logger.debug("\(event.message, privacy: .public)")
         }
-    }
-
-    private static func logFailure(
-        _ error: APIError,
-        requestCode: String,
-        startedAt: Date
-    ) {
-        let elapsedMilliseconds = Int(
-            Date().timeIntervalSince(startedAt) * 1_000
-        )
-        logger.error(
-            "Request \(requestCode, privacy: .public) failed as \(String(describing: error), privacy: .public) after \(elapsedMilliseconds, privacy: .public)ms"
-        )
     }
 
     static func endpoint(for baseURL: URL) throws -> URL {
