@@ -64,6 +64,47 @@ final class CredentialStoreTests: XCTestCase {
         }
     }
 
+    func testInvalidProviderOriginsAreRejectedWithoutExposingSecret() throws {
+        let invalidURLs = [
+            "https://example.com:0/v1",
+            "https://example.com:65536/v1",
+            "https://example.com:999999999999999999999/v1",
+            "https://example.com:/v1",
+            "https://@example.com/v1",
+            "https://example.com%00.evil/v1",
+            "https://example.com%2f.evil/v1",
+            "https://[not-an-ip]/v1"
+        ]
+
+        for raw in invalidURLs {
+            let url = try XCTUnwrap(URL(string: raw))
+            XCTAssertThrowsError(
+                try store.saveAPIKey("private-value", for: url),
+                raw
+            ) { error in
+                XCTAssertEqual(error as? CredentialStoreError, .invalidProviderOrigin, raw)
+                XCTAssertFalse(error.localizedDescription.contains("private-value"), raw)
+            }
+            XCTAssertThrowsError(try store.apiKey(for: url), raw) { error in
+                XCTAssertEqual(error as? CredentialStoreError, .invalidProviderOrigin, raw)
+            }
+        }
+    }
+
+    func testIPv6ProviderOriginKeepsSavedKeyBoundToSameOrigin() throws {
+        let implicit = try XCTUnwrap(URL(string: "https://[2001:db8::1]/v1"))
+        let explicit = try XCTUnwrap(
+            URL(string: "https://[2001:DB8::1]:443/chat/completions")
+        )
+        let otherPort = try XCTUnwrap(URL(string: "https://[2001:db8::1]:8443/v1"))
+        try store.saveAPIKey("ipv6-secret", for: implicit)
+
+        XCTAssertEqual(try store.apiKey(for: explicit), "ipv6-secret")
+        XCTAssertThrowsError(try store.apiKey(for: otherPort)) { error in
+            XCTAssertEqual(error as? CredentialStoreError, .providerOriginMismatch)
+        }
+    }
+
     func testPartialSaveFailureRestoresPreviousKeyAndOrigin() throws {
         let backend = FailingKeychainBackend()
         let store = KeychainCredentialStore(

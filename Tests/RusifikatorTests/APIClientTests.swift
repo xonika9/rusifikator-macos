@@ -37,17 +37,63 @@ final class APIClientTests: XCTestCase {
         let invalidURLs = [
             "http://example.com",
             "https://user:password@example.com",
+            "https://@example.com",
             "https://example.com/v2",
-            "https://example.com/v1?debug=true"
+            "https://example.com/v1?debug=true",
+            "https://example.com:0",
+            "https://example.com:65536",
+            "https://example.com:999999999999999999999",
+            "https://example.com:/v1",
+            "https://example.com%00.evil/v1",
+            "https://example.com%2f.evil/v1",
+            "https://[not-an-ip]/v1"
         ]
 
         for value in invalidURLs {
             XCTAssertThrowsError(
-                try OpenAICompatibleClient.endpoint(for: XCTUnwrap(URL(string: value)))
+                try OpenAICompatibleClient.endpoint(for: XCTUnwrap(URL(string: value))),
+                value
             ) { error in
-                XCTAssertEqual(error as? APIError, .invalidURL)
+                XCTAssertEqual(error as? APIError, .invalidURL, value)
             }
         }
+    }
+
+    func testInvalidProviderURLsNeverReachTransport() async throws {
+        let lock = NSLock()
+        var requestCount = 0
+        URLProtocolStub.handler = { _ in
+            lock.withLock { requestCount += 1 }
+            return .json(#"{"choices":[{"message":{"content":"unexpected"}}]}"#)
+        }
+        let invalidBaseURLs = [
+            "https://example.com:0/v1",
+            "https://example.com:65536/v1",
+            "https://example.com:999999999999999999999/v1",
+            "https://example.com:/v1",
+            "https://@example.com/v1",
+            "https://example.com%00.evil/v1",
+            "https://example.com%2f.evil/v1",
+            "https://[not-an-ip]/v1"
+        ]
+
+        for raw in invalidBaseURLs {
+            let url = try XCTUnwrap(URL(string: raw))
+            do {
+                _ = try await makeClient().clean(
+                    text: "TEXT",
+                    baseURL: url,
+                    model: "model",
+                    apiKey: "key",
+                    systemPrompt: "SYSTEM",
+                    requestID: fixedRequestID
+                )
+                XCTFail("Expected invalidURL for \(raw)")
+            } catch {
+                XCTAssertEqual(error as? APIError, .invalidURL, raw)
+            }
+        }
+        XCTAssertEqual(lock.withLock { requestCount }, 0)
     }
 
     func testRequestHasOnlyRequiredFieldsAndExactlyTwoMessages() async throws {

@@ -55,6 +55,182 @@ final class SettingsStoreTests: XCTestCase {
         }
     }
 
+    func testProviderOriginValidatesPortsAndPreservesDefaultPortEquivalence() throws {
+        let implicit = try ProviderOrigin(
+            url: XCTUnwrap(URL(string: "https://example.com/v1"))
+        )
+        let explicit = try ProviderOrigin(
+            url: XCTUnwrap(URL(string: "https://EXAMPLE.COM:443/v1/chat/completions"))
+        )
+        let portOne = try ProviderOrigin(
+            url: XCTUnwrap(URL(string: "https://example.com:1/v1"))
+        )
+        let portMax = try ProviderOrigin(
+            url: XCTUnwrap(URL(string: "https://example.com:65535/v1"))
+        )
+
+        XCTAssertEqual(implicit.canonicalString, "https://example.com")
+        XCTAssertEqual(explicit, implicit)
+        XCTAssertEqual(explicit.canonicalString, "https://example.com")
+        XCTAssertEqual(portOne.canonicalString, "https://example.com:1")
+        XCTAssertEqual(portMax.canonicalString, "https://example.com:65535")
+
+        XCTAssertTrue(
+            try implicit.permits(
+                XCTUnwrap(URL(string: "https://example.com:443/v1"))
+            )
+        )
+        XCTAssertTrue(
+            try explicit.permits(
+                XCTUnwrap(URL(string: "https://example.com/v1"))
+            )
+        )
+        XCTAssertTrue(
+            try portOne.permits(
+                XCTUnwrap(URL(string: "https://example.com:1/chat/completions"))
+            )
+        )
+        XCTAssertFalse(
+            try portOne.permits(
+                XCTUnwrap(URL(string: "https://example.com/v1"))
+            )
+        )
+        XCTAssertFalse(
+            try implicit.permits(
+                XCTUnwrap(URL(string: "https://example.com:1/v1"))
+            )
+        )
+        XCTAssertFalse(
+            try portMax.permits(
+                XCTUnwrap(URL(string: "https://example.com:443/v1"))
+            )
+        )
+
+        let endpoint = try OpenAICompatibleClient.endpoint(
+            for: XCTUnwrap(URL(string: "https://example.com:1/v1"))
+        )
+        XCTAssertEqual(
+            endpoint.absoluteString,
+            "https://example.com:1/v1/chat/completions"
+        )
+        XCTAssertTrue(portOne.permits(endpoint))
+    }
+
+    func testProviderOriginRejectsInvalidPorts() throws {
+        let invalidURLs = [
+            "https://example.com:0/v1",
+            "https://example.com:65536/v1",
+            "https://example.com:999999999999999999999/v1",
+            "https://example.com:/v1",
+            "https://example.com:abc/v1",
+            "https://example.com:443a/v1"
+        ]
+        let validOrigin = try ProviderOrigin(
+            url: XCTUnwrap(URL(string: "https://example.com/v1"))
+        )
+
+        for raw in invalidURLs {
+            guard let url = URL(string: raw) else {
+                XCTAssertNil(URL(string: raw), "\(raw) must not form a URL")
+                continue
+            }
+            XCTAssertThrowsError(try ProviderOrigin(url: url), raw)
+            XCTAssertThrowsError(try ProviderOrigin.canonicalString(for: url), raw)
+            XCTAssertThrowsError(
+                try OpenAICompatibleClient.endpoint(for: url),
+                raw
+            ) { error in
+                XCTAssertEqual(error as? APIError, .invalidURL, raw)
+            }
+            XCTAssertFalse(validOrigin.permits(url), raw)
+        }
+    }
+
+    func testProviderOriginRejectsUserInfoAndInvalidHostCharacters() throws {
+        let invalidURLs = [
+            "https://@example.com/v1",
+            "https://:@example.com/v1",
+            "https://user@example.com/v1",
+            "https://user:password@example.com/v1",
+            "https://example.com%00.evil/v1",
+            "https://example.com%0a.evil/v1",
+            "https://example.com%20.evil/v1",
+            "https://example.com%2f.evil/v1",
+            "https://example.com%5c.evil/v1",
+            "https://example.com%40evil.com/v1",
+            "https://example.com%3a443/v1",
+            "https://[not-an-ip]/v1",
+            "https://[::::]/v1",
+            "https://exa\u{0000}mple.com/v1",
+            "https://exa\nmple.com/v1"
+        ]
+        let validOrigin = try ProviderOrigin(
+            url: XCTUnwrap(URL(string: "https://example.com/v1"))
+        )
+
+        for raw in invalidURLs {
+            guard let url = URL(string: raw) else {
+                XCTAssertNil(URL(string: raw), "\(raw) must not form a URL")
+                continue
+            }
+            XCTAssertThrowsError(try ProviderOrigin(url: url), raw)
+            XCTAssertThrowsError(
+                try OpenAICompatibleClient.endpoint(for: url),
+                raw
+            ) { error in
+                XCTAssertEqual(error as? APIError, .invalidURL, raw)
+            }
+            XCTAssertFalse(validOrigin.permits(url), raw)
+        }
+    }
+
+    func testProviderOriginPreservesIPv6EquivalenceAndPortSeparation() throws {
+        let implicit = try ProviderOrigin(
+            url: XCTUnwrap(URL(string: "https://[2001:DB8::1]/v1"))
+        )
+        let explicit = try ProviderOrigin(
+            url: XCTUnwrap(URL(string: "https://[2001:db8::1]:443/chat/completions"))
+        )
+        let customPort = try ProviderOrigin(
+            url: XCTUnwrap(URL(string: "https://[2001:db8::1]:8443/v1"))
+        )
+
+        XCTAssertEqual(implicit.host, "2001:db8::1")
+        XCTAssertEqual(implicit.canonicalString, "https://[2001:db8::1]")
+        XCTAssertEqual(explicit, implicit)
+        XCTAssertEqual(explicit.canonicalString, "https://[2001:db8::1]")
+        XCTAssertEqual(customPort.canonicalString, "https://[2001:db8::1]:8443")
+        XCTAssertTrue(
+            try implicit.permits(
+                XCTUnwrap(URL(string: "https://[2001:db8::1]:443/v1"))
+            )
+        )
+        XCTAssertTrue(
+            try customPort.permits(
+                XCTUnwrap(URL(string: "https://[2001:DB8::1]:8443/v1/chat/completions"))
+            )
+        )
+        XCTAssertFalse(
+            try implicit.permits(
+                XCTUnwrap(URL(string: "https://[2001:db8::1]:8443/v1"))
+            )
+        )
+        XCTAssertFalse(
+            try customPort.permits(
+                XCTUnwrap(URL(string: "https://[2001:db8::2]:8443/v1"))
+            )
+        )
+
+        let endpoint = try OpenAICompatibleClient.endpoint(
+            for: XCTUnwrap(URL(string: "https://[2001:db8::1]:8443/v1"))
+        )
+        XCTAssertEqual(
+            endpoint.absoluteString,
+            "https://[2001:db8::1]:8443/v1/chat/completions"
+        )
+        XCTAssertTrue(customPort.permits(endpoint))
+    }
+
     @MainActor
     func testLoginItemControllerExposesStatusesAndActions() throws {
         let service = FakeLoginItemService(status: .requiresApproval)
