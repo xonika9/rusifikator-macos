@@ -58,18 +58,84 @@ signature=$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' "$appcast_path" 
 "$sparkle_tools/sign_update" --verify "$dmg_path" "$signature" >/dev/null \
   || fail "The disk image does not match the published signature"
 
+# Sparkle's sign_update --verify checks against the Keychain key pair, so also
+# check the published signature directly against the trusted source public key.
+command -v swift >/dev/null 2>&1 || fail "Signature verifier is missing: swift"
+if ! swift - "$dmg_path" "$public_ed_key" "$signature" >/dev/null 2>&1 <<'SWIFT'
+import CryptoKit
+import Foundation
+
+let arguments = CommandLine.arguments
+guard arguments.count == 4,
+      let publicKeyData = Data(base64Encoded: arguments[2]), publicKeyData.count == 32,
+      let signatureData = Data(base64Encoded: arguments[3]), signatureData.count == 64,
+      let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: publicKeyData),
+      let message = try? Data(contentsOf: URL(fileURLWithPath: arguments[1]), options: .mappedIfSafe)
+else {
+  exit(1)
+}
+exit(publicKey.isValidSignature(signatureData, for: message) ? 0 : 1)
+SWIFT
+then
+  fail "The disk image does not match the trusted signature in SUPublicEDKey"
+fi
+
 (
   cd "$release_dir"
   shasum -a 256 --check --status SHA256SUMS
 ) || fail "Checksums do not match the artifacts"
 
-# A private EdDSA key is 128 base64 characters and must never leave the
-# Keychain. The public key is expected and explicitly allowed.
+scan_text_artifact() {
+  python3 - "$1" "$signature" "$public_ed_key" >/dev/null 2>&1 <<'PY'
+import base64
+import binascii
+import re
+import sys
+
+path, signature, public_key = sys.argv[1:4]
+
+
+def decode(token):
+    if len(token) % 4 == 1:
+        return None
+    padded = token + "=" * (-len(token) % 4)
+    try:
+        return base64.b64decode(padded, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+
+
+with open(path, "r", encoding="utf-8", errors="replace") as artifact:
+    text = artifact.read()
+
+allowed_keys = {public_key, signature}
+public_key_bytes = decode(public_key)
+signature_bytes = decode(signature)
+for token in re.findall(
+    r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]+={0,2}(?![A-Za-z0-9+/=])", text
+):
+    if token in allowed_keys:
+        continue
+    decoded = decode(token)
+    if decoded is not None and (
+        decoded == public_key_bytes
+        or (len(decoded) == 64 and decoded == signature_bytes)
+    ):
+        continue
+    if len(token) >= 100 or (
+        decoded is not None and len(decoded) in (32, 96)
+    ):
+        sys.exit(1)
+PY
+}
+
+# A private EdDSA key is 32 bytes (new format) or 96 bytes (old format) when
+# base64-decoded and must never leave the Keychain. The public key, signature
+# and hexadecimal checksums are expected and allowed.
+command -v python3 >/dev/null 2>&1 || fail "Secret scanner is missing: python3"
 for artifact in "${text_artifacts[@]}"; do
-  if grep -Eq '[A-Za-z0-9+/]{100,}={0,2}' "$artifact"; then
-    if [[ "$(grep -Eo '[A-Za-z0-9+/]{100,}={0,2}' "$artifact" | head -1)" != "$signature" ]]; then
-      fail "Unexpected long secret-looking value in $artifact"
-    fi
+  if ! scan_text_artifact "$artifact"; then
+    fail "Unexpected secret-looking value in $artifact"
   fi
 done
 

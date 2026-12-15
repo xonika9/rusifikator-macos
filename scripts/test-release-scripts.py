@@ -14,6 +14,16 @@ import unittest
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 
+# Public Ed25519 test vector for the message "fixture-disk-image"; the private
+# key is deliberately not kept in the repository.
+TEST_MESSAGE = "fixture-disk-image"
+TEST_PUBLIC_KEY = "YLwQ19H61z4gE5jHGdvMaaA6cCLUqyGa060rOqyDJng="
+TEST_WRONG_PUBLIC_KEY = "NEJLM7VIaGmlmjdaXiluh0dHuPq7WxaTdzZwTBkYqi0="
+TEST_SIGNATURE = (
+    "ANVQK/g7fLDRv8GY80nnflyAZRhPiiLvXo1rS1lnQ2d4VsGEdJZpLUou0H5zJDvE"
+    "wDDgQX9VshrEfCoF5kYhCA=="
+)
+
 
 class ReleaseScriptTests(unittest.TestCase):
     @classmethod
@@ -53,16 +63,17 @@ class ReleaseScriptTests(unittest.TestCase):
             "CFBundleShortVersionString": "26.11.22.1",
             "CFBundleVersion": "26.11.22.1",
             "SUFeedURL": "https://example.invalid/appcast.xml",
-            "SUPublicEDKey": base64.b64encode(bytes(32)).decode(),
+            "SUPublicEDKey": TEST_PUBLIC_KEY,
             "SUEnableAutomaticChecks": True,
             "SUAutomaticallyUpdate": False,
             "SUScheduledCheckInterval": 86400,
         }))
+        self.info_plist = resources / "Rusifikator-Info.plist"
         self.tools = self.root / ".build/artifacts/sparkle/Sparkle/bin"
         self.tools.mkdir(parents=True)
         # The guard owns invoking Sparkle and propagating its result, not crypto.
-        self.write_executable(self.tools / "sign_update", '''#!/bin/zsh
-[[ "$1" == --verify && "$3" == fixture-signature && "$(<"$2")" == fixture-disk-image ]]
+        self.write_executable(self.tools / "sign_update", f'''#!/bin/zsh
+[[ "$1" == --verify && "$3" == '{TEST_SIGNATURE}' && "$(<"$2")" == '{TEST_MESSAGE}' ]]
 ''')
 
     def write_executable(self, path, text):
@@ -142,19 +153,24 @@ class ReleaseScriptTests(unittest.TestCase):
         info.write_bytes(plistlib.dumps(values))
         self.sign(app)
 
-    def make_artifacts(self, directory, signature="fixture-signature"):
+    def write_checksums(self, directory):
+        image = directory / "Rusifikator-26.11.22.1.dmg"
+        appcast = directory / "appcast.xml"
+        (directory / "SHA256SUMS").write_text("".join(
+            hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name + "\n"
+            for path in (image, appcast)
+        ))
+
+    def make_artifacts(self, directory, signature=TEST_SIGNATURE):
         directory.mkdir(parents=True)
         image = directory / "Rusifikator-26.11.22.1.dmg"
-        image.write_text("fixture-disk-image")
+        image.write_text(TEST_MESSAGE)
         appcast = directory / "appcast.xml"
         appcast.write_text(f'''<sparkle:version>26.11.22.1</sparkle:version>
 <sparkle:shortVersionString>26.11.22.1</sparkle:shortVersionString>
 <enclosure url="https://github.com/xonika9/rusifikator-macos/releases/download/v26.11.22.1/Rusifikator-26.11.22.1.dmg" sparkle:edSignature="{signature}" />
 ''')
-        (directory / "SHA256SUMS").write_text("".join(
-            hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name + "\n"
-            for path in (image, appcast)
-        ))
+        self.write_checksums(directory)
 
     def prepare_release_check_repo(self, swift_script="#!/bin/sh\nexit 0\n",
                                    write_changelog=True):
@@ -368,6 +384,66 @@ class ReleaseScriptTests(unittest.TestCase):
         # This is exactly the three-file public attachment set, in a path with spaces.
         downloaded = self.root / "downloaded release"
         self.make_artifacts(downloaded)
+        result = self.run_script("verify-release-artifacts.sh", downloaded)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_signature_is_verified_against_the_trusted_public_key(self):
+        downloaded = self.root / "downloaded"
+        self.make_artifacts(downloaded)
+        result = self.run_script("verify-release-artifacts.sh", downloaded)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        values = plistlib.loads(self.info_plist.read_bytes())
+        values["SUPublicEDKey"] = TEST_WRONG_PUBLIC_KEY
+        self.info_plist.write_bytes(plistlib.dumps(values))
+        result = self.run_script("verify-release-artifacts.sh", downloaded)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SUPublicEDKey", result.stderr)
+
+    def test_missing_public_key_verifier_blocks_verification(self):
+        downloaded = self.root / "downloaded"
+        self.make_artifacts(downloaded)
+        fake_bin = self.root / "bin"
+        fake_bin.mkdir()
+        for name in ("grep", "sed", "head"):
+            os.symlink(shutil.which(name), fake_bin / name)
+        result = self.run_script("verify-release-artifacts.sh", downloaded, env=dict(
+            os.environ, PATH=str(fake_bin)))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("swift", result.stderr)
+
+    def test_secret_scan_rejects_private_key_candidates_without_disclosing_them(self):
+        for label, secret in (
+            ("32-byte", base64.b64encode(bytes(range(32))).decode()),
+            ("96-byte", base64.b64encode(bytes(range(96))).decode()),
+        ):
+            for location in ("appcast", "release-notes"):
+                with self.subTest(label=label, location=location):
+                    directory = self.root / f"downloaded-{label}-{location}"
+                    self.make_artifacts(directory)
+                    if location == "appcast":
+                        appcast = directory / "appcast.xml"
+                        appcast.write_text(
+                            appcast.read_text() + f"<!-- {secret} -->\n"
+                        )
+                        self.write_checksums(directory)
+                        artifact_name = "appcast.xml"
+                    else:
+                        (directory / "RELEASE_NOTES.md").write_text(
+                            f"Fixture notes\n{secret}\n"
+                        )
+                        artifact_name = "RELEASE_NOTES.md"
+                    result = self.run_script("verify-release-artifacts.sh", directory)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(artifact_name, result.stderr)
+                    self.assertNotIn(secret, result.stdout + result.stderr)
+
+    def test_secret_scan_allows_public_key_and_checksums(self):
+        downloaded = self.root / "downloaded"
+        self.make_artifacts(downloaded)
+        (downloaded / "RELEASE_NOTES.md").write_text(
+            f"Fixture notes\nSUPublicEDKey: {TEST_PUBLIC_KEY}\n"
+        )
         result = self.run_script("verify-release-artifacts.sh", downloaded)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
