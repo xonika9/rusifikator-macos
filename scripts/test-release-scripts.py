@@ -56,6 +56,7 @@ class ReleaseScriptTests(unittest.TestCase):
         for name in (
             "release-metadata.sh", "release-checks.sh", "verify-release-artifacts.sh",
             "smoke-test-app.sh", "package-app.sh",
+            "build-release-artifacts.sh",
         ):
             shutil.copy2(REPOSITORY / "scripts" / name, self.scripts / name)
         # release-checks.sh runs this script; fixtures stub it to avoid recursion.
@@ -223,7 +224,7 @@ class ReleaseScriptTests(unittest.TestCase):
                                    write_changelog=True):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         if write_changelog:
-            (self.root / "CHANGELOG.md").write_text("## 26.11.22.1 — 2026-11-22\n")
+            (self.root / "CHANGELOG.md").write_text("## 26.11.22.1 — 2026-11-22\n\nFixture notes.\n")
         fake_bin = self.root / "bin"
         fake_bin.mkdir(exist_ok=True)
         self.write_executable(fake_bin / "swift", swift_script)
@@ -360,7 +361,7 @@ class ReleaseScriptTests(unittest.TestCase):
         values = plistlib.loads(info.read_bytes())
         values.update(CFBundleShortVersionString=short, CFBundleVersion=canonical)
         info.write_bytes(plistlib.dumps(values))
-        (self.root / "CHANGELOG.md").write_text(heading + "\n")
+        (self.root / "CHANGELOG.md").write_text(heading + "\n\nFixture notes.\n")
         return self.run_release_checks()
 
     def run_release_checks(self):
@@ -393,6 +394,87 @@ class ReleaseScriptTests(unittest.TestCase):
                 result = self.check_version(short, canonical, f"## {canonical} — {date}")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
+
+    def test_release_checks_rejects_invalid_changelog_sections(self):
+        cases = (
+            ("lookalike", "## 26x11x22x1 — 2026-11-22\n\nFixture notes.\n", "CHANGELOG.md"),
+            (
+                "duplicate",
+                "## 26.11.22.1 — 2026-11-22\n\nFirst.\n\n"
+                "## 26.11.22.1 — 2026-11-22\n\nSecond.\n",
+                "duplicate",
+            ),
+            ("missing", "## 26.11.21.1 — 2026-11-21\n\nOlder.\n", "CHANGELOG.md"),
+            (
+                "empty",
+                "## 26.11.22.1 — 2026-11-22\n\n"
+                "## 26.11.21.1 — 2026-11-21\n\nOlder.\n",
+                "empty",
+            ),
+        )
+        for name, changelog, message in cases:
+            with self.subTest(name=name):
+                (self.root / "CHANGELOG.md").write_text(changelog)
+                result = self.run_release_checks()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+    def test_build_release_artifacts_rejects_bad_changelog_before_touching_artifacts(self):
+        self.write_executable(self.tools / "generate_appcast", '''#!/bin/zsh
+print '<appcast/>' > "${@: -1}/appcast.xml"
+''')
+        self.write_executable(self.scripts / "make-dmg.sh", '''#!/bin/zsh
+source "${0:A:h}/release-metadata.sh"
+print -r -- fixture-disk-image > "$dmg_path"
+''')
+        self.write_executable(
+            self.scripts / "verify-release-artifacts.sh", "#!/bin/sh\nexit 0\n"
+        )
+        artifacts = self.root / "dist/release"
+
+        (self.root / "CHANGELOG.md").write_text(
+            "## Unreleased\n\nUnreleased notes.\n\n"
+            "## 26.11.22.1 — 2026-11-22\n\nFixture release notes.\n\n"
+            "## 26.11.21.1 — 2026-11-21\n\nOlder notes.\n"
+        )
+        result = self.run_script("build-release-artifacts.sh")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        notes = (artifacts / "RELEASE_NOTES.md").read_text()
+        self.assertIn("Fixture release notes.", notes)
+        self.assertNotIn("Older notes.", notes)
+        self.assertNotIn("Unreleased", notes)
+
+        cases = (
+            ("lookalike", "## 26x11x22x1 — 2026-11-22\n\nLookalike notes.\n", "CHANGELOG.md"),
+            (
+                "duplicate",
+                "## 26.11.22.1 — 2026-11-22\n\nFirst.\n\n"
+                "## 26.11.22.1 — 2026-11-22\n\nSecond.\n",
+                "duplicate",
+            ),
+            ("wrong date", "## 26.11.22.1 — 2026-11-21\n\nWrong date notes.\n", "2026-11-22"),
+            ("missing", "## 26.11.21.1 — 2026-11-21\n\nOlder notes.\n", "CHANGELOG.md"),
+            (
+                "empty",
+                "## 26.11.22.1 — 2026-11-22\n\n"
+                "## 26.11.21.1 — 2026-11-21\n\nOlder notes.\n",
+                "empty",
+            ),
+        )
+        for name, changelog, message in cases:
+            with self.subTest(name=name):
+                shutil.rmtree(artifacts, ignore_errors=True)
+                artifacts.mkdir(parents=True)
+                sentinel = artifacts / "sentinel.txt"
+                sentinel.write_text("keep me\n")
+                (self.root / "CHANGELOG.md").write_text(changelog)
+                result = self.run_script("build-release-artifacts.sh")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(sentinel.read_text(), "keep me\n")
+                self.assertEqual(
+                    sorted(path.name for path in artifacts.iterdir()), ["sentinel.txt"]
+                )
 
     def test_next_version_continues_todays_sequence(self):
         shutil.copy2(REPOSITORY / "scripts/next-version.sh", self.scripts)

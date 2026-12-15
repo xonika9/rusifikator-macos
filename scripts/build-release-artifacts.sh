@@ -8,24 +8,9 @@ set -euo pipefail
 
 source "${0:A:h}/release-metadata.sh"
 require_sparkle_tools
+require_calendar_version
 
-changelog_path="$release_repo_root/CHANGELOG.md"
-
-[[ -f "$changelog_path" ]] || {
-  print -u2 "CHANGELOG.md is missing"
-  exit 1
-}
-
-notes=$(awk -v version="$canonical_version" '
-  $0 ~ "^## " version " " { collecting = 1; next }
-  collecting && /^## / { exit }
-  collecting { print }
-' "$changelog_path")
-
-[[ -n "${notes//[[:space:]]/}" ]] || {
-  print -u2 "CHANGELOG.md has no section for $canonical_version"
-  exit 1
-}
+notes=$(extract_release_notes) || exit 1
 
 rm -rf "$release_dir"
 install -d "$release_dir"

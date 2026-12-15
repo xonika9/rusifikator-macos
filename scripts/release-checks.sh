@@ -51,24 +51,12 @@ step "system prompt"
 "$release_repo_root/scripts/test-system-prompt.sh"
 
 step "version consistency"
-[[ "$canonical_version" =~ '^([0-9]{2})\.([1-9][0-9]?)\.([1-9][0-9]?)\.([1-9][0-9]*)$' ]] || {
-  print -u2 "CFBundleVersion must be a YY.M.D.N version, got: $canonical_version"
-  exit 1
-}
-release_date=$(printf '20%s-%02d-%02d' "${(@)match[1,3]}")
-# BSD date normalises an impossible date instead of rejecting it.
-[[ "$(date -j -f '%Y-%m-%d' "$release_date" '+%Y-%m-%d' 2>/dev/null)" == "$release_date" ]] || {
-  print -u2 "CFBundleVersion does not carry a valid date: $canonical_version"
-  exit 1
-}
+require_calendar_version
 [[ "$canonical_version" == "$display_version" ]] || {
   print -u2 "CFBundleShortVersionString $display_version and CFBundleVersion $canonical_version disagree"
   exit 1
 }
-grep -qxF "## $canonical_version — $release_date" "$release_repo_root/CHANGELOG.md" || {
-  print -u2 "CHANGELOG.md has no section '## $canonical_version — $release_date'"
-  exit 1
-}
+extract_release_notes >/dev/null || exit 1
 print "$canonical_version is consistent"
 
 step "package"

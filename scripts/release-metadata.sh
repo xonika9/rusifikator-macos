@@ -39,3 +39,63 @@ require_sparkle_tools() {
     exit 1
   }
 }
+
+require_calendar_version() {
+  [[ "$canonical_version" =~ '^([0-9]{2})\.([1-9][0-9]?)\.([1-9][0-9]?)\.([1-9][0-9]*)$' ]] || {
+    print -u2 "CFBundleVersion must be a YY.M.D.N version, got: $canonical_version"
+    exit 1
+  }
+  release_date=$(printf '20%s-%02d-%02d' "${(@)match[1,3]}")
+  # BSD date normalises an impossible date instead of rejecting it.
+  [[ "$(date -j -f '%Y-%m-%d' "$release_date" '+%Y-%m-%d' 2>/dev/null)" == "$release_date" ]] || {
+    print -u2 "CFBundleVersion does not carry a valid date: $canonical_version"
+    exit 1
+  }
+}
+
+# Prints the release notes for the current calendar version. The heading is
+# matched literally as a whole line, must appear exactly once and must carry
+# the date encoded in the version. The section ends at the next level-2 heading.
+extract_release_notes() {
+  local changelog_path="$release_repo_root/CHANGELOG.md"
+  [[ -f "$changelog_path" ]] || {
+    print -u2 "CHANGELOG.md is missing"
+    return 1
+  }
+  local heading="## $canonical_version — $release_date"
+  local notes
+  notes=$(awk -v version="$canonical_version" -v heading="$heading" '
+    BEGIN { prefix = "## " version }
+    {
+      lines[NR] = $0
+      if (substr($0, 1, length(prefix)) == prefix &&
+          (length($0) == length(prefix) || substr($0, length(prefix) + 1, 1) == " ")) {
+        count++
+        if (count == 1) start = NR
+      }
+    }
+    END {
+      if (count == 0) {
+        printf "CHANGELOG.md has no section '\''%s'\''\n", heading > "/dev/stderr"
+        exit 1
+      }
+      if (count > 1) {
+        printf "CHANGELOG.md has duplicate sections for %s\n", version > "/dev/stderr"
+        exit 1
+      }
+      if (lines[start] != heading) {
+        printf "CHANGELOG.md has no section '\''%s'\''\n", heading > "/dev/stderr"
+        exit 1
+      }
+      for (i = start + 1; i <= NR; i++) {
+        if (lines[i] ~ /^## /) break
+        print lines[i]
+      }
+    }
+  ' "$changelog_path") || return 1
+  [[ -n "${notes//[[:space:]]/}" ]] || {
+    print -u2 "CHANGELOG.md section for $canonical_version is empty"
+    return 1
+  }
+  print -r -- "$notes"
+}
