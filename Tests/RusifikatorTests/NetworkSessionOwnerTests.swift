@@ -123,6 +123,75 @@ final class NetworkSessionOwnerTests: XCTestCase {
         await owner.drain()
     }
 
+    func testReleasedLeaseCannotStartTasksAndDoubleReleasePreservesSiblingAccounting() async throws {
+        let owner = NetworkSessionOwner()
+        let first = try await owner.acquire(origin: origin("https://one.invalid"), timeout: 90)
+        let second = try await owner.acquire(origin: origin("https://one.invalid"), timeout: 90)
+        XCTAssertTrue(first.session === second.session)
+        first.release()
+        first.release()
+        let request = URLRequest(url: try XCTUnwrap(URL(string: "https://one.invalid")))
+        XCTAssertThrowsError(try first.dataTask(with: request, delegate: NeverStartedDelegate())) {
+            XCTAssertEqual($0 as? APIError, .cancelled)
+        }
+        let task = try second.dataTask(with: request, delegate: NeverStartedDelegate())
+        task.cancel()
+        second.release()
+        owner.close()
+        await owner.drain()
+    }
+
+    func testTwoWaitersForFifthOriginEvictOnlyOneIdleSessionAndShareAdmission() async throws {
+        let owner = NetworkSessionOwner()
+        var leases: [NetworkSessionOwner.Lease] = []
+        for host in ["one", "two", "three", "four"] {
+            leases.append(try await owner.acquire(origin: origin("https://\(host).invalid"), timeout: 90))
+        }
+        let oldest = leases.removeFirst()
+        let callbackQueue = try XCTUnwrap(oldest.session.delegateQueue.underlyingQueue)
+        let allowed = LockedPermission()
+        callbackQueue.suspend()
+        defer { if !allowed.value { callbackQueue.resume() }; owner.close() }
+        oldest.release()
+        leases.forEach { $0.release() }
+
+        let cancelled = Task {
+            try await owner.acquire(origin: self.origin("https://five.invalid"), timeout: 90)
+        }
+        try await waitForAdmissionCount(1, in: owner)
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            XCTFail("Cancelled admission must fail")
+        } catch { XCTAssertEqual(error as? APIError, .cancelled) }
+        XCTAssertEqual(try pendingAdmissionCount(in: owner), 0)
+
+        let firstWaiter = Task {
+            try await owner.acquire(origin: self.origin("https://five.invalid"), timeout: 90)
+        }
+        let secondWaiter = Task {
+            try await owner.acquire(origin: self.origin("https://five.invalid"), timeout: 90)
+        }
+        try await waitForAdmissionCount(2, in: owner)
+        allowed.allow()
+        callbackQueue.resume()
+
+        let admittedFirst = try await firstWaiter.value
+        let admittedSecond = try await secondWaiter.value
+        XCTAssertTrue(admittedFirst.session === admittedSecond.session)
+        XCTAssertFalse(admittedFirst.session === oldest.session)
+        for (index, host) in ["two", "three", "four"].enumerated() {
+            let stillPresent = try await owner.acquire(origin: origin("https://\(host).invalid"), timeout: 90)
+            XCTAssertTrue(stillPresent.session === leases[index].session)
+            stillPresent.release()
+        }
+        XCTAssertEqual(try pendingAdmissionCount(in: owner), 0)
+        admittedFirst.release()
+        admittedSecond.release()
+        owner.close()
+        await owner.drain()
+    }
+
     func testCancellingEditorRequestLeavesParallelConnectionCheckAndFollowingRequestIndependent() async throws {
         let owner = NetworkSessionOwner(protocolClasses: [ControlledNetworkProtocol.self])
         let events = NetworkEvents()
@@ -721,11 +790,15 @@ final class NetworkSessionOwnerTests: XCTestCase {
     }
 
     private func waitForAdmission(in owner: NetworkSessionOwner) async throws {
+        try await waitForAdmissionCount(1, in: owner)
+    }
+
+    private func waitForAdmissionCount(_ expected: Int, in owner: NetworkSessionOwner) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while try pendingAdmissionCount(in: owner) == 0 && ContinuousClock.now < deadline {
+        while try pendingAdmissionCount(in: owner) < expected && ContinuousClock.now < deadline {
             await Task.yield()
         }
-        XCTAssertEqual(try pendingAdmissionCount(in: owner), 1)
+        XCTAssertEqual(try pendingAdmissionCount(in: owner), expected)
     }
 }
 

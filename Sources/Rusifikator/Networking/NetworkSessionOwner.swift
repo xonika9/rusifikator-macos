@@ -28,6 +28,7 @@ final class NetworkSessionOwner: @unchecked Sendable {
         var active: Int
         var lastUsed: UInt64
         var isRetiring = false
+        var evictingFor: Key?
     }
 
     private struct Admission {
@@ -50,7 +51,10 @@ final class NetworkSessionOwner: @unchecked Sendable {
         }
 
         func dataTask(with request: URLRequest, delegate: any URLSessionTaskDelegate) throws -> URLSessionDataTask {
-            try owner.dataTask(with: request, delegate: delegate, key: key, session: session)
+            try lock.withLock {
+                guard !released else { throw APIError.cancelled }
+                return try owner.dataTask(with: request, delegate: delegate, key: key, session: session)
+            }
         }
 
         func release() {
@@ -59,7 +63,7 @@ final class NetworkSessionOwner: @unchecked Sendable {
                 released = true
                 return true
             }
-            if shouldRelease { owner.release(key) }
+            if shouldRelease { owner.release(key, session: session) }
         }
 
         deinit { release() }
@@ -134,9 +138,11 @@ final class NetworkSessionOwner: @unchecked Sendable {
         if entries[key]?.isRetiring == true { return nil }
         if entries[key] == nil {
             if entries.count == 4 {
+                if entries.values.contains(where: { $0.isRetiring && $0.evictingFor == key }) { return nil }
                 guard let oldest = entries.filter({ $0.value.active == 0 && !$0.value.isRetiring })
                     .min(by: { $0.value.lastUsed < $1.value.lastUsed }) else { return nil }
                 entries[oldest.key]!.isRetiring = true
+                entries[oldest.key]!.evictingFor = key
                 retired = oldest.value.session
                 return nil
             }
@@ -175,9 +181,9 @@ final class NetworkSessionOwner: @unchecked Sendable {
         admission?.continuation.resume(throwing: APIError.cancelled)
     }
 
-    private func release(_ key: Key) {
+    private func release(_ key: Key, session: URLSession) {
         let work = lock.withLock { () -> ([URLSession], [(Admission, Lease)]) in
-            guard var entry = entries[key] else { return ([], []) }
+            guard var entry = entries[key], entry.session === session, entry.active > 0 else { return ([], []) }
             entry.active -= 1
             entries[key] = entry
             return admitPending()
