@@ -55,6 +55,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         updates = UpdateViewModel()
         coordinator = PopoverCoordinator()
         super.init()
+        coordinator.onSettingsPresentationBegan = { [weak self] in
+            self?.settings.beginSettingsPresentation()
+        }
+        coordinator.onSettingsPresentationEnded = { [weak self] in
+            self?.settings.endSettingsPresentation()
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -121,6 +127,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
+        coordinator.endSettingsPresentation()
+        settings.hideAPIKey()
         editor.popoverDidHide()
     }
 

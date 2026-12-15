@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import XCTest
 @testable import Rusifikator
 
@@ -510,8 +512,11 @@ final class SettingsViewModelTests: XCTestCase {
         model.draftAPIKey = "saved-secret"
         model.draftPartialPreviewEnabled = true
         await model.save()
+        model.showsAPIKey = true
 
         await model.reset()
+
+        XCTAssertFalse(model.showsAPIKey)
 
         XCTAssertEqual(model.draftProviderURL, SettingsStore.defaultProviderURLString)
         XCTAssertEqual(model.draftModel, SettingsStore.defaultModel)
@@ -831,6 +836,347 @@ final class SettingsViewModelTests: XCTestCase {
             XCTAssertNotEqual(model.saveState, .success)
             XCTAssertFalse(model.isSaving)
         }
+    }
+
+    func testDelayedInitialReadDoesNotRevealKeyAfterPopoverCloseAndReopen() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentials = ControlledSettingsCredentials()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        let coordinator = PopoverCoordinator()
+        bindPresentationLifecycle(coordinator, to: model)
+        coordinator.page = .settings
+        let first = coordinator.settingsPresentation
+        XCTAssertNotNil(first)
+        await credentials.waitForReads(1)
+        model.showsAPIKey = true
+
+        coordinator.endSettingsPresentation()
+        assertSecureFieldShown(model)
+
+        coordinator.page = .settings
+        let reopened = coordinator.settingsPresentation
+        XCTAssertNotNil(reopened)
+        XCTAssertNotEqual(first, reopened)
+        assertSecureFieldShown(model)
+
+        await credentials.finishRead(0, key: "stored-secret")
+        await model.waitForInitialLoad()
+
+        XCTAssertEqual(model.draftAPIKey, "stored-secret")
+        XCTAssertEqual(model.currentAPIKey, "stored-secret")
+        assertSecureFieldShown(model)
+    }
+
+    func testDelayedNavigationAwayDuringReadDoesNotRevealKeyAfterReturningToSettings() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentials = ControlledSettingsCredentials()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        let coordinator = PopoverCoordinator()
+        bindPresentationLifecycle(coordinator, to: model)
+        coordinator.page = .settings
+        let first = coordinator.settingsPresentation
+        await credentials.waitForReads(1)
+        model.showsAPIKey = true
+
+        coordinator.page = .history
+        XCTAssertNil(coordinator.settingsPresentation)
+        assertSecureFieldShown(model)
+        guard case .history = coordinator.page else {
+            return XCTFail("Expected history page")
+        }
+
+        coordinator.page = .settings
+        let reopened = coordinator.settingsPresentation
+        XCTAssertNotNil(reopened)
+        XCTAssertNotEqual(first, reopened)
+        assertSecureFieldShown(model)
+
+        await credentials.finishRead(0, key: "stored-secret")
+        await model.waitForInitialLoad()
+
+        XCTAssertEqual(model.draftAPIKey, "stored-secret")
+        assertSecureFieldShown(model)
+    }
+
+    func testDelayedDiscardReadDoesNotRevealKeyAfterCancelAndReturn() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentials = ControlledSettingsCredentials()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await credentials.waitForReads(1)
+        await credentials.finishRead(0, key: "saved-secret")
+        await model.waitForInitialLoad()
+        let coordinator = PopoverCoordinator()
+        bindPresentationLifecycle(coordinator, to: model)
+        coordinator.page = .settings
+        let presentation = try XCTUnwrap(coordinator.settingsPresentation)
+        model.showsAPIKey = true
+
+        model.discardDraftChanges()
+        await credentials.waitForReads(2)
+        assertSecureFieldShown(model)
+        XCTAssertTrue(coordinator.closeSettings(presentation))
+        guard case .editor = coordinator.page else {
+            return XCTFail("Expected cancel to return to editor")
+        }
+        assertSecureFieldShown(model)
+
+        coordinator.page = .settings
+        XCTAssertNotEqual(coordinator.settingsPresentation, presentation)
+        await credentials.finishRead(1, key: "saved-secret")
+        await model.waitForInitialLoad()
+
+        XCTAssertEqual(model.draftAPIKey, "saved-secret")
+        assertSecureFieldShown(model)
+    }
+
+    func testDelayedSaveResetsVisibilityAndStaleCompletionLeavesReopenedSettingsIntact() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentials = ControlledSettingsCredentials()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await credentials.waitForReads(1)
+        await credentials.finishRead(0, key: nil)
+        await model.waitForInitialLoad()
+        let coordinator = PopoverCoordinator()
+        bindPresentationLifecycle(coordinator, to: model)
+        coordinator.page = .settings
+        let first = try XCTUnwrap(coordinator.settingsPresentation)
+        model.draftModel = "saved/model"
+        model.draftAPIKey = "saved-key"
+        model.showsAPIKey = true
+        let save = Task { @MainActor in
+            guard await model.save() else { return false }
+            return coordinator.closeSettings(first)
+        }
+        await credentials.waitForWrite()
+        XCTAssertTrue(model.isSaving)
+        assertSecureFieldShown(model)
+
+        model.showsAPIKey = true
+        coordinator.endSettingsPresentation()
+        assertSecureFieldShown(model)
+        XCTAssertNil(coordinator.settingsPresentation)
+
+        coordinator.page = .settings
+        let reopened = try XCTUnwrap(coordinator.settingsPresentation)
+        XCTAssertNotEqual(first, reopened)
+        assertSecureFieldShown(model)
+        model.showsAPIKey = true
+        await credentials.finishWrite()
+        let closed = await save.value
+
+        XCTAssertFalse(closed)
+        XCTAssertEqual(coordinator.page, .settings)
+        XCTAssertEqual(coordinator.settingsPresentation, reopened)
+        XCTAssertEqual(SettingsStore(defaults: defaults).model, "saved/model")
+        XCTAssertEqual(model.currentAPIKey, "saved-key")
+        XCTAssertEqual(model.draftModel, "saved/model")
+        XCTAssertEqual(model.draftAPIKey, "saved-key")
+        assertSecureFieldShown(model)
+    }
+
+    func testStaleSaveCompletionLeavesHistoryIntact() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentials = ControlledSettingsCredentials()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await credentials.waitForReads(1)
+        await credentials.finishRead(0, key: nil)
+        await model.waitForInitialLoad()
+        let coordinator = PopoverCoordinator()
+        bindPresentationLifecycle(coordinator, to: model)
+        coordinator.page = .settings
+        let first = try XCTUnwrap(coordinator.settingsPresentation)
+        model.draftModel = "saved/model"
+        model.draftAPIKey = "saved-key"
+        let save = Task { @MainActor in
+            guard await model.save() else { return false }
+            return coordinator.closeSettings(first)
+        }
+        await credentials.waitForWrite()
+
+        coordinator.page = .history
+        XCTAssertNil(coordinator.settingsPresentation)
+        assertSecureFieldShown(model)
+        await credentials.finishWrite()
+        let closed = await save.value
+
+        XCTAssertFalse(closed)
+        guard case .history = coordinator.page else {
+            return XCTFail("Stale save must leave history open")
+        }
+        XCTAssertNil(coordinator.settingsPresentation)
+        assertSecureFieldShown(model)
+    }
+
+    func testContinuousSettingsPresentationClosesAfterSave() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentials = ControlledSettingsCredentials()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await credentials.waitForReads(1)
+        await credentials.finishRead(0, key: nil)
+        await model.waitForInitialLoad()
+        let coordinator = PopoverCoordinator()
+        bindPresentationLifecycle(coordinator, to: model)
+        coordinator.page = .settings
+        let presentation = try XCTUnwrap(coordinator.settingsPresentation)
+        model.draftModel = "saved/model"
+        model.draftAPIKey = "saved-key"
+        model.showsAPIKey = true
+        let save = Task { @MainActor in
+            guard await model.save() else { return false }
+            return coordinator.closeSettings(presentation)
+        }
+        await credentials.waitForWrite()
+        XCTAssertEqual(coordinator.settingsPresentation, presentation)
+        assertSecureFieldShown(model)
+        await credentials.finishWrite()
+        let closed = await save.value
+
+        XCTAssertTrue(closed)
+        guard case .editor = coordinator.page else {
+            return XCTFail("Continuous settings presentation must return to editor after save")
+        }
+        XCTAssertNil(coordinator.settingsPresentation)
+        assertSecureFieldShown(model)
+        XCTAssertEqual(model.currentAPIKey, "saved-key")
+    }
+
+    func testReturningToSettingsAfterDelayedReadRendersSecureAPIKeyField() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentials = ControlledSettingsCredentials()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await credentials.waitForReads(1)
+        let coordinator = PopoverCoordinator()
+        bindPresentationLifecycle(coordinator, to: model)
+        coordinator.page = .settings
+        let first = try XCTUnwrap(coordinator.settingsPresentation)
+        let updates = UpdateViewModel()
+        let host = NSHostingView(rootView: SettingsView(
+            model: model,
+            updates: updates,
+            presentation: first,
+            close: { _ in }
+        ))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        defer {
+            model.beginShutdown()
+            window.contentView = nil
+        }
+        model.showsAPIKey = true
+        try await waitForAPIKeyField(in: host) { !($0 is NSSecureTextField) }
+
+        coordinator.endSettingsPresentation()
+        coordinator.page = .settings
+        let reopened = try XCTUnwrap(coordinator.settingsPresentation)
+        host.rootView = SettingsView(
+            model: model,
+            updates: updates,
+            presentation: reopened,
+            close: { _ in }
+        )
+        try await waitForAPIKeyField(in: host) { $0 is NSSecureTextField }
+
+        await credentials.finishRead(0, key: "stored-secret")
+        await model.waitForInitialLoad()
+
+        XCTAssertEqual(model.draftAPIKey, "stored-secret")
+        try await waitForAPIKeyField(in: host) { $0 is NSSecureTextField }
+        let fields = apiKeyFields(in: host)
+        XCTAssertEqual(fields.count, 1)
+        XCTAssertTrue(fields.first is NSSecureTextField)
+    }
+
+    private func apiKeyFields(in view: NSView) -> [NSTextField] {
+        let own: [NSTextField] = (view as? NSTextField).map { field in
+            field.placeholderString == "API-ключ" ? [field] : []
+        } ?? []
+        return own + view.subviews.flatMap { apiKeyFields(in: $0) }
+    }
+
+    private func waitForAPIKeyField(
+        in host: NSView,
+        matching predicate: (NSTextField) -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        repeat {
+            host.layoutSubtreeIfNeeded()
+            if let field = apiKeyFields(in: host).first, predicate(field) { return }
+            try await Task.sleep(for: .milliseconds(2))
+        } while ContinuousClock.now < deadline
+        XCTFail("API key field did not reach the expected secure/plain state")
+        throw CancellationError()
+    }
+
+    private func bindPresentationLifecycle(
+        _ coordinator: PopoverCoordinator,
+        to model: SettingsViewModel
+    ) {
+        coordinator.onSettingsPresentationBegan = { [weak model] in
+            model?.beginSettingsPresentation()
+        }
+        coordinator.onSettingsPresentationEnded = { [weak model] in
+            model?.endSettingsPresentation()
+        }
+    }
+
+    private func assertSecureFieldShown(
+        _ model: SettingsViewModel,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertFalse(
+            model.showsAPIKey,
+            "SecureField is shown for the API key while showsAPIKey is false",
+            file: file,
+            line: line
+        )
     }
 
     private func makeDefaults() -> (UserDefaults, String) {

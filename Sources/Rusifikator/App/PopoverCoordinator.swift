@@ -1,17 +1,59 @@
+import Foundation
 import Observation
 import SwiftUI
 
 @Observable
 @MainActor
 final class PopoverCoordinator {
-    enum Page {
+    enum Page: Equatable {
         case editor
         case history
         case historyDetail(HistoryEntry.ID)
         case settings
     }
 
-    var page: Page = .editor
+    struct SettingsPresentation: Equatable, Sendable {
+        let id: UUID
+    }
+
+    @ObservationIgnored var onSettingsPresentationBegan: (@MainActor () -> Void)?
+    @ObservationIgnored var onSettingsPresentationEnded: (@MainActor () -> Void)?
+
+    private(set) var settingsPresentation: SettingsPresentation?
+
+    var page: Page = .editor {
+        didSet {
+            let wasSettings = Self.isSettings(oldValue)
+            if Self.isSettings(page) {
+                if settingsPresentation == nil || !wasSettings {
+                    settingsPresentation = SettingsPresentation(id: UUID())
+                    onSettingsPresentationBegan?()
+                }
+            } else if wasSettings || settingsPresentation != nil {
+                endSettingsPresentation()
+            }
+        }
+    }
+
+    func endSettingsPresentation() {
+        guard settingsPresentation != nil || Self.isSettings(page) else { return }
+        settingsPresentation = nil
+        onSettingsPresentationEnded?()
+    }
+
+    @discardableResult
+    func closeSettings(_ presentation: SettingsPresentation) -> Bool {
+        guard Self.isSettings(page), settingsPresentation == presentation else {
+            return false
+        }
+        page = .editor
+        return true
+    }
+
+    private static func isSettings(_ page: Page) -> Bool {
+        if case .settings = page { return true }
+        return false
+    }
 }
 
 struct PopoverRootView: View {
@@ -53,13 +95,16 @@ struct PopoverRootView: View {
                 }
 
             case .settings:
-                SettingsView(
-                    model: settings,
-                    updates: updates,
-                    close: {
-                        coordinator.page = .editor
-                    }
-                )
+                if let presentation = coordinator.settingsPresentation {
+                    SettingsView(
+                        model: settings,
+                        updates: updates,
+                        presentation: presentation,
+                        close: { presentation in
+                            coordinator.closeSettings(presentation)
+                        }
+                    )
+                }
             }
         }
         // Экраны с содержимым фиксированной высоты не дотягиваются до нижнего

@@ -160,6 +160,53 @@ final class AppLaunchTests: XCTestCase {
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
     }
 
+    func testPopoverCloseAndNavigationHideAPIKeyAndReopenCreatesNewPresentation() throws {
+        let app = NSApplication.shared
+        let delegate = makeDelegate()
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        let popover = try popover(of: delegate)
+        defer {
+            popover.performClose(nil)
+            delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        }
+        delegate.openSettings()
+        guard case .settings = delegate.coordinator.page else {
+            return XCTFail("Settings must be opened")
+        }
+        let first = try XCTUnwrap(delegate.coordinator.settingsPresentation)
+        delegate.settings.showsAPIKey = true
+
+        delegate.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: popover))
+        XCTAssertFalse(delegate.settings.showsAPIKey)
+        XCTAssertNil(delegate.coordinator.settingsPresentation)
+
+        delegate.openSettings()
+        let reopened = try XCTUnwrap(delegate.coordinator.settingsPresentation)
+        XCTAssertNotEqual(first, reopened)
+        XCTAssertFalse(delegate.settings.showsAPIKey)
+        XCTAssertFalse(
+            delegate.coordinator.closeSettings(first),
+            "A stale save completion must not close reopened settings"
+        )
+        guard case .settings = delegate.coordinator.page else {
+            return XCTFail("Reopened settings must stay open")
+        }
+        XCTAssertEqual(delegate.coordinator.settingsPresentation, reopened)
+
+        delegate.settings.showsAPIKey = true
+        delegate.coordinator.page = .history
+        XCTAssertFalse(delegate.settings.showsAPIKey)
+        XCTAssertNil(delegate.coordinator.settingsPresentation)
+        XCTAssertFalse(
+            delegate.coordinator.closeSettings(reopened),
+            "A stale save completion must not close history"
+        )
+        guard case .history = delegate.coordinator.page else {
+            return XCTFail("History must stay open")
+        }
+        _ = app
+    }
+
     // Inspect the actual native object without shipping a testing-only accessor.
     private func popover(of delegate: AppDelegate) throws -> NSPopover {
         try XCTUnwrap(Mirror(reflecting: delegate).children.first { $0.label == "popover" }?.value as? NSPopover)

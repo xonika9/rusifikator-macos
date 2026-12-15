@@ -105,6 +105,7 @@ final class SettingsViewModel {
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var activeWrite: CredentialWriteOperation?
     @ObservationIgnored private var saveWaiters: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var settingsPresentationGeneration = 0
 
     init(
         store: SettingsStore = SettingsStore(),
@@ -157,12 +158,17 @@ final class SettingsViewModel {
     @discardableResult
     func save() async -> Bool {
         guard canChangeAppliedSettings else { return false }
+        showsAPIKey = false
         let generation = draftGeneration
+        let presentationGeneration = settingsPresentationGeneration
         let partialPreviewEnabled = draftPartialPreviewEnabled
         let operation = CredentialWriteOperation()
         activeWrite = operation
         isSaving = true
-        defer { finishSaving() }
+        defer {
+            showsAPIKey = false
+            finishSaving()
+        }
         do {
             let values = try validatedDraft()
             let key = try validatedDraftAPIKey(for: values.url)
@@ -194,7 +200,9 @@ final class SettingsViewModel {
                 draftAPIKey = effectiveKey
             }
             saveState = unchanged ? .success : .idle
-            return unchanged && !isShuttingDown
+            return unchanged
+                && !isShuttingDown
+                && presentationGeneration == settingsPresentationGeneration
         } catch {
             saveState = .failure(Self.userMessage(for: error))
             return false
@@ -254,6 +262,7 @@ final class SettingsViewModel {
         invalidateConnectionCheck()
         invalidateCredentialLoad()
         connectionState = .idle
+        showsAPIKey = false
         let generation = draftGeneration
         let operation = CredentialWriteOperation()
         activeWrite = operation
@@ -268,7 +277,6 @@ final class SettingsViewModel {
                 draftModel = store.model
                 draftPartialPreviewEnabled = store.partialPreviewEnabled
                 draftAPIKey = ""
-                showsAPIKey = false
             }
             loadMessage = nil
             saveState = .success
@@ -278,6 +286,7 @@ final class SettingsViewModel {
     }
 
     func discardDraftChanges() {
+        showsAPIKey = false
         guard canChangeAppliedSettings else { return }
         invalidateConnectionCheck()
         connectionState = .idle
@@ -287,6 +296,20 @@ final class SettingsViewModel {
         draftPartialPreviewEnabled = store.partialPreviewEnabled
         draftAPIKey = ""
         reloadCredential()
+    }
+
+    func beginSettingsPresentation() {
+        settingsPresentationGeneration += 1
+        showsAPIKey = false
+    }
+
+    func endSettingsPresentation() {
+        settingsPresentationGeneration += 1
+        showsAPIKey = false
+    }
+
+    func hideAPIKey() {
+        showsAPIKey = false
     }
 
     func beginShutdown() {
@@ -490,7 +513,8 @@ private enum SettingsValidationError: LocalizedError {
 struct SettingsView: View {
     @Bindable var model: SettingsViewModel
     let updates: UpdateViewModel
-    let close: () -> Void
+    let presentation: PopoverCoordinator.SettingsPresentation
+    let close: (PopoverCoordinator.SettingsPresentation) -> Void
 
     @State private var resetConfirmationVisible = false
 
@@ -585,6 +609,9 @@ struct SettingsView: View {
         .onAppear {
             model.refreshLoginItemStatus()
         }
+        .onDisappear {
+            model.hideAPIKey()
+        }
         .confirmationDialog(
             "Сбросить настройки и удалить API-ключ?",
             isPresented: $resetConfirmationVisible
@@ -606,7 +633,7 @@ struct SettingsView: View {
                 Button {
                     guard model.canChangeAppliedSettings else { return }
                     model.discardDraftChanges()
-                    close()
+                    close(presentation)
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 14, weight: .medium))
@@ -838,13 +865,13 @@ struct SettingsView: View {
             Button("Отмена") {
                 guard model.canChangeAppliedSettings else { return }
                 model.discardDraftChanges()
-                close()
+                close(presentation)
             }
             .buttonStyle(SettingsSecondaryButtonStyle())
             .disabled(!model.canChangeAppliedSettings)
 
             Button("Сохранить") {
-                Task { if await model.save() { close() } }
+                Task { if await model.save() { close(presentation) } }
             }
             .buttonStyle(SettingsSaveButtonStyle())
             .disabled(!model.canChangeAppliedSettings)
