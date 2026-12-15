@@ -50,9 +50,11 @@ After that it opens on a double click like anything else. The limits of this arr
 
 The icon appears in the menu bar. A left click opens the editor, a right click opens a menu with the version, settings and quit.
 
-Before the first run, open the settings, enter your API key and press Save. The defaults are the endpoint `https://liteapi.gotacat.dev/`, the model `proxy/gpt-5.6-terra` and the route `POST /v1/chat/completions`; all of them can be pointed at any other OpenAI-compatible provider.
+Before the first run, open the settings, fill in the “Адрес API” and “API-ключ” fields and press Save. The defaults are the endpoint `https://liteapi.gotacat.dev/` and the model `proxy/gpt-5.6-terra`; both can be changed to any other OpenAI-compatible provider.
 
-From there the loop is simple: paste the transcript, run the cleanup, copy the result. Unclear and garbled passages are corrected when the text makes the intended wording unambiguous; otherwise the words stay as transcribed. Items numbered aloud become a numbered list. The connection test next to the settings sends a short service string and reports whether the provider answers, without saving the draft values from the window.
+The “Адрес API” field accepts only HTTPS addresses with no username or password in the URL. Four path forms are supported: no path (`https://example.com`), `/v1`, `/chat/completions` and `/v1/chat/completions`; a trailing `/` makes no difference. The application normalizes any of them to the fixed `POST /v1/chat/completions` endpoint on the same host (for example, `https://example.com/v1` → `https://example.com/v1/chat/completions`). Other paths, `http://`, query parameters (`?…`) and fragments (`#…`) are rejected.
+
+From there the loop is simple: paste the transcript, run the cleanup, copy the result. Unclear and garbled passages are corrected when the text makes the intended wording unambiguous; otherwise the words stay as transcribed. Items numbered aloud become a numbered list. The “Проверить” button in the settings sends a normal short test request to `POST /v1/chat/completions` with the fixed system prompt and a service string, using the draft address, model and key from the window, and reports whether the provider answers. It does not save the draft values and does not test streaming: the check is always sent without streaming, even if “Стриминг ответа” is enabled.
 
 Settings include an optional “Стриминг ответа” mode for reading the text while processing continues. It is off by default. Preview text cannot be selected or copied; only the confirmed final answer enters history. Cancellation, an error or an incomplete response clears the preview. A regular complete response from the server is accepted without resending the request. For an incompatible response, turn the mode off manually before trying again: the application never resends the text automatically to switch modes.
 
@@ -80,7 +82,7 @@ Updating is refused while the application runs from a mounted disk image or a qu
 
 ## Privacy
 
-- The provider endpoint, model and partial preview preference live in `UserDefaults`; the API key lives only in the Keychain, bound to the provider's HTTPS origin. Changing providers requires entering the key again.
+- The provider endpoint, model and the “Стриминг ответа” setting live in `UserDefaults`; the API key lives only in the Keychain, bound to the provider's HTTPS origin. Changing providers requires entering the key again.
 - A request carries the system prompt and the current field text. Local history is never appended to a request.
 - The last five source/result pairs are kept in a JSON file inside Application Support. History can be erased from the application; it never reaches analytics or logs.
 - The update check talks only to the update channel and sends no text, no settings and no API key.
