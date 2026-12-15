@@ -530,6 +530,114 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(request?.apiKey, "replacement-secret")
     }
 
+    func testSubmitWithInvalidAppliedSettingsEntersErrorWithoutReadsOrRequestAndRecovers() async throws {
+        let cases: [(name: String, url: String, model: String, message: String)] = [
+            ("malformed URL", "https://exa mple/v1", "valid/model", APIError.invalidURL.localizedDescription),
+            ("HTTP URL", "http://example.com/v1", "valid/model", APIError.invalidURL.localizedDescription),
+            ("unsupported path", "https://example.com/v2", "valid/model", APIError.invalidURL.localizedDescription),
+            ("whitespace-only model", "https://example.com/v1", " \n\t ", "Укажи модель.")
+        ]
+
+        for testCase in cases {
+            let (defaults, suiteName) = makeDefaults()
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let store = SettingsStore(defaults: defaults)
+            store.providerURLString = "https://initial.example/v1"
+            store.model = "initial/model"
+            let credentials = ControlledSettingsCredentials()
+            let model = SettingsViewModel(
+                store: store,
+                credentials: credentials,
+                connectionChecker: RecordingConnectionChecker(),
+                loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+            )
+            await credentials.waitForReads(1)
+            await credentials.finishRead(0, key: "stored-key")
+            await model.waitForInitialLoad()
+
+            let editorClient = RecordingEditorAPIClient()
+            let editor = EditorViewModel(apiClient: editorClient, clipboard: ClipboardStub())
+            editor.source = "Исходный текст"
+
+            store.providerURLString = testCase.url
+            store.model = testCase.model
+            model.draftProviderURL = "https://draft.example/v1"
+            model.draftModel = "draft/model"
+
+            model.submit(editor)
+            await settleTasks()
+
+            XCTAssertEqual(editor.state, .error, testCase.name)
+            XCTAssertEqual(editor.errorMessage, testCase.message, testCase.name)
+            XCTAssertEqual(editor.source, "Исходный текст", testCase.name)
+            let rejectedReads = await credentials.readCount
+            XCTAssertEqual(rejectedReads, 1, testCase.name)
+            let rejectedCalls = await editorClient.recordedCalls()
+            XCTAssertTrue(rejectedCalls.isEmpty, testCase.name)
+
+            store.providerURLString = " https://fixed.example/v1 "
+            store.model = " fixed/model "
+            model.submit(editor)
+            await credentials.waitForReads(2)
+            let callsBeforeKey = await editorClient.recordedCalls()
+            XCTAssertTrue(callsBeforeKey.isEmpty, testCase.name)
+            await credentials.finishRead(1, key: "fixed-key")
+            let submitted = await waitForEditorCallCount(1, client: editorClient)
+            XCTAssertTrue(submitted, testCase.name)
+            await waitForEditorState(.success, model: editor)
+
+            let calls = await editorClient.recordedCalls()
+            XCTAssertEqual(calls.count, 1, testCase.name)
+            XCTAssertEqual(calls.first?.source, "Исходный текст", testCase.name)
+            XCTAssertEqual(calls.first?.baseURL, URL(string: "https://fixed.example/v1"), testCase.name)
+            XCTAssertEqual(calls.first?.model, "fixed/model", testCase.name)
+            XCTAssertEqual(calls.first?.apiKey, "fixed-key", testCase.name)
+            XCTAssertEqual(editor.result, "Готово", testCase.name)
+        }
+    }
+
+    func testInvalidAppliedSettingsDoNotInterruptActiveRequest() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = SettingsStore(defaults: defaults)
+        store.providerURLString = "https://initial.example/v1"
+        store.model = "initial/model"
+        let credentials = MemoryCredentialStore()
+        try? await credentials.saveAPIKey(
+            "active-secret",
+            for: URL(string: "https://initial.example/v1")!
+        )
+        let model = SettingsViewModel(
+            store: store,
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await model.waitForInitialLoad()
+        let editorClient = PausedEditorAPIClient()
+        let editor = EditorViewModel(apiClient: editorClient, credentials: credentials, clipboard: ClipboardStub())
+        editor.source = "Активный текст"
+
+        model.submit(editor)
+        let started = await waitForPausedCallCount(1, client: editorClient)
+        XCTAssertTrue(started)
+        XCTAssertEqual(editor.state, .loading)
+
+        store.providerURLString = "http://example.com/v1"
+        store.model = " "
+        model.submit(editor)
+        await settleTasks()
+
+        XCTAssertEqual(editor.state, .loading)
+        XCTAssertEqual(editor.source, "Активный текст")
+        let callsWhileActive = await editorClient.recordedCalls()
+        XCTAssertEqual(callsWhileActive.count, 1)
+
+        await editorClient.succeed(call: 0, with: "Готово")
+        await waitForEditorState(.success, model: editor)
+        XCTAssertEqual(editor.result, "Готово")
+    }
+
     func testSubmitDoesNotSendKeyBoundToDifferentOrigin() async throws {
         let (defaults, suiteName) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -1662,6 +1770,17 @@ final class SettingsViewModelTests: XCTestCase {
         return reached
     }
 
+    private func waitForPausedCallCount(
+        _ expected: Int,
+        client: PausedEditorAPIClient
+    ) async -> Bool {
+        let reached = await waitUntil { await client.recordedCalls().count == expected }
+        if !reached {
+            XCTFail("Timed out waiting for paused editor call")
+        }
+        return reached
+    }
+
     private func waitForEditorState(
         _ expected: EditorState,
         model: EditorViewModel
@@ -1801,6 +1920,26 @@ private struct FailingSaveCredentialStore: AsyncCredentialStoring {
     }
 
     func deleteAPIKey(operation: CredentialWriteOperation) throws {}
+}
+
+private actor PausedEditorAPIClient: EditorAPIClient {
+    private var calls: [EditorRequest] = []
+    private var continuations: [CheckedContinuation<String, any Error>] = []
+
+    func clean(_ request: EditorRequest) async throws -> String {
+        calls.append(request)
+        return try await withCheckedThrowingContinuation { continuation in
+            continuations.append(continuation)
+        }
+    }
+
+    func recordedCalls() -> [EditorRequest] {
+        calls
+    }
+
+    func succeed(call index: Int, with value: String) {
+        continuations[index].resume(returning: value)
+    }
 }
 
 private struct SensitiveConnectionError: LocalizedError {

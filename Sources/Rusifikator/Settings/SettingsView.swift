@@ -157,9 +157,23 @@ final class SettingsViewModel {
     }
 
     func submit(_ editor: EditorViewModel) {
-        guard canChangeAppliedSettings,
-              let baseURL = URL(string: store.providerURLString) else { return }
-        editor.submit(baseURL: baseURL, model: store.model, partialPreviewEnabled: store.partialPreviewEnabled, credentials: credentials)
+        guard canChangeAppliedSettings else { return }
+        let values: (url: URL, model: String)
+        do {
+            values = try Self.validatedSettings(
+                urlString: store.providerURLString,
+                model: store.model
+            )
+        } catch {
+            editor.failSubmission(message: Self.userMessage(for: error))
+            return
+        }
+        editor.submit(
+            baseURL: values.url,
+            model: values.model,
+            partialPreviewEnabled: store.partialPreviewEnabled,
+            credentials: credentials
+        )
     }
 
     /// Returns true only when the successfully saved generation can close.
@@ -413,16 +427,19 @@ final class SettingsViewModel {
 
     private func validatedDraft() throws -> (url: URL, urlString: String, model: String) {
         let urlString = draftProviderURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let values = try Self.validatedSettings(urlString: urlString, model: draftModel)
+        return (values.url, urlString, values.model)
+    }
+
+    private static func validatedSettings(
+        urlString: String,
+        model: String
+    ) throws -> (url: URL, model: String) {
+        let urlString = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: urlString) else {
             throw APIError.invalidURL
         }
-        _ = try OpenAICompatibleClient.endpoint(for: url)
-
-        let model = draftModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !model.isEmpty else {
-            throw SettingsValidationError.emptyModel
-        }
-        return (url, urlString, model)
+        return (url, try SubmissionValidator.model(baseURL: url, model: model))
     }
 
     private func validatedDraftAPIKey(for providerURL: URL) throws -> String {
@@ -515,7 +532,7 @@ final class SettingsViewModel {
     }
 }
 
-private enum SettingsValidationError: LocalizedError {
+enum SettingsValidationError: LocalizedError {
     case emptyModel
 
     var errorDescription: String? {

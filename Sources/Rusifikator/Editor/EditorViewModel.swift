@@ -1,6 +1,17 @@
 import Foundation
 import Observation
 
+enum SubmissionValidator {
+    static func model(baseURL: URL, model: String) throws -> String {
+        _ = try OpenAICompatibleClient.endpoint(for: baseURL)
+        let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else {
+            throw SettingsValidationError.emptyModel
+        }
+        return model
+    }
+}
+
 struct EditorRequest: Equatable, Sendable {
     let id: UUID
     let source: String
@@ -147,6 +158,13 @@ final class EditorViewModel {
         systemPrompt: String = FixedSystemPrompt.text
     ) {
         guard canSubmit else { return }
+        let validatedModel: String
+        do {
+            validatedModel = try SubmissionValidator.model(baseURL: baseURL, model: model)
+        } catch {
+            failSubmission(message: Self.userMessage(for: error))
+            return
+        }
         let id = UUID()
         let sourceSnapshot = source
         let credentials = override ?? self.credentials
@@ -174,7 +192,7 @@ final class EditorViewModel {
                 }
                 let request = EditorRequest(
                     id: id, source: sourceSnapshot, baseURL: baseURL,
-                    model: model, apiKey: key, systemPrompt: systemPrompt,
+                    model: validatedModel, apiKey: key, systemPrompt: systemPrompt,
                     partialPreviewEnabled: partialPreviewEnabled
                 )
                 self.loadingPhase = .requesting
@@ -188,6 +206,16 @@ final class EditorViewModel {
                 self?.finish(id: id, source: sourceSnapshot, with: .failure(error))
             }
         }
+    }
+
+    func failSubmission(message: String) {
+        guard canSubmit else { return }
+        invalidateActiveRequest()
+        previewText = ""
+        result = nil
+        errorMessage = message
+        hideCopyConfirmation()
+        state = .error
     }
 
     func beginShutdown() {
@@ -348,6 +376,9 @@ final class EditorViewModel {
             return error.localizedDescription
         }
         if let error = error as? APIError {
+            return error.localizedDescription
+        }
+        if let error = error as? SettingsValidationError {
             return error.localizedDescription
         }
         return "Не удалось обработать текст. Попробуй ещё раз."

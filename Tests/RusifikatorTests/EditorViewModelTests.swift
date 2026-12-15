@@ -678,6 +678,36 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertEqual(reads, 1)
     }
 
+    func testSubmitRejectsInvalidConfigurationBeforeCredentialReadOrClientCall() async {
+        let cases: [(baseURL: URL, model: String, message: String)] = [
+            (URL(string: "http://example.com")!, "model", APIError.invalidURL.localizedDescription),
+            (URL(string: "https://example.com/v2")!, "model", APIError.invalidURL.localizedDescription),
+            (URL(string: "https://example.com/v1")!, " \n\t ", "Укажи модель.")
+        ]
+
+        for testCase in cases {
+            let client = ControlledEditorAPIClient()
+            let credentials = ControlledEditorCredentials()
+            let model = EditorViewModel(
+                apiClient: client,
+                credentials: credentials,
+                clipboard: ClipboardSpy()
+            )
+            model.source = "Исходный текст"
+
+            model.submit(baseURL: testCase.baseURL, model: testCase.model)
+            for _ in 0..<20 { await Task.yield() }
+
+            XCTAssertEqual(model.state, .error)
+            XCTAssertEqual(model.errorMessage, testCase.message)
+            XCTAssertEqual(model.source, "Исходный текст")
+            let readCount = await credentials.readCount
+            XCTAssertEqual(readCount, 0)
+            let calls = await client.recordedCalls()
+            XCTAssertTrue(calls.isEmpty)
+        }
+    }
+
     func testMissingOrFailedCredentialNeverReachesNetworkAndDoesNotExposeSecret() async {
         for credential in [FailedEditorCredentials(fail: false), FailedEditorCredentials(fail: true)] {
             let client = ControlledEditorAPIClient()
