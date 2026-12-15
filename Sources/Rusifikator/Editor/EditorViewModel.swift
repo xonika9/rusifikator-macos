@@ -313,6 +313,7 @@ final class EditorViewModel {
             return
         }
 
+        idleResetIsPending = false
         result = nil
         errorMessage = nil
         hideCopyConfirmation()

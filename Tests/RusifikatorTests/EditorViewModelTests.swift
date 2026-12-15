@@ -608,6 +608,85 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertEqual(model.source, "Свежий черновик")
     }
 
+    func testEditingAfterAPostponedCleanupKeepsNewDraft() async {
+        let client = ControlledEditorAPIClient()
+        let history = HistoryRecorderSpy()
+        let clock = TestClock()
+        let model = makeModel(client: client, history: history, clock: clock)
+        model.source = "Длинная расшифровка"
+        model.submit(
+            baseURL: baseURL,
+            model: "model",
+            credentials: ImmediateEditorCredentials(key: "key"),
+            systemPrompt: "system"
+        )
+        await waitForCallCount(1, client: client)
+
+        model.popoverDidHide()
+        clock.advance(by: 120)
+        model.popoverWillShow()
+        XCTAssertTrue(model.idleResetIsPending)
+
+        await client.succeed(call: 0, with: "Готовый текст")
+        await waitForState(.success, model: model)
+
+        model.source = "Свежий черновик"
+        XCTAssertFalse(model.idleResetIsPending)
+        XCTAssertEqual(model.state, .ready)
+
+        model.popoverDidHide()
+        clock.advance(by: 1)
+        model.popoverWillShow()
+
+        XCTAssertEqual(model.source, "Свежий черновик")
+        XCTAssertEqual(model.state, .ready)
+        XCTAssertFalse(model.idleResetIsPending)
+        XCTAssertEqual(history.entries.count, 1)
+
+        model.popoverDidHide()
+        clock.advance(by: 120)
+        model.popoverWillShow()
+
+        XCTAssertEqual(model.source, "")
+        XCTAssertEqual(model.state, .empty)
+        XCTAssertEqual(history.entries.count, 1)
+    }
+
+    func testUneditedCompletedRequestStillClearsOldTextAndKeepsHistory() async {
+        let client = ControlledEditorAPIClient()
+        let history = HistoryRecorderSpy()
+        let clock = TestClock()
+        let model = makeModel(client: client, history: history, clock: clock)
+        model.source = "Длинная расшифровка"
+        model.submit(
+            baseURL: baseURL,
+            model: "model",
+            credentials: ImmediateEditorCredentials(key: "key"),
+            systemPrompt: "system"
+        )
+        await waitForCallCount(1, client: client)
+
+        model.popoverDidHide()
+        clock.advance(by: 120)
+        model.popoverWillShow()
+        XCTAssertTrue(model.idleResetIsPending)
+
+        await client.succeed(call: 0, with: "Готовый текст")
+        await waitForState(.success, model: model)
+
+        model.popoverDidHide()
+        clock.advance(by: 1)
+        model.popoverWillShow()
+
+        XCTAssertEqual(model.source, "")
+        XCTAssertEqual(model.state, .empty)
+        XCTAssertFalse(model.idleResetIsPending)
+        XCTAssertEqual(
+            history.entries,
+            [.init(source: "Длинная расшифровка", result: "Готовый текст")]
+        )
+    }
+
     func testCancelledPreparationCannotSendAfterLateKeyAndNewRequest() async {
         let client = ControlledEditorAPIClient()
         let credentials = ControlledEditorCredentials()
