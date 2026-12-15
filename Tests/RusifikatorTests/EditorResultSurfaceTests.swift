@@ -160,6 +160,314 @@ final class EditorResultSurfaceTests: XCTestCase {
         }
     }
 
+    func testEditorGeometryAndClearAccessoryStayStableAcrossStates() async throws {
+        _ = NSApplication.shared
+        let api = ResultSurfaceAPI()
+        let credentials = ResultSurfaceCredentials()
+        let clipboard = ResultSurfaceClipboard()
+        let history = HistoryStore(persistence: ResultSurfaceHistory())
+        let defaultsName = "rusifikator-editor-geometry-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        let settings = SettingsViewModel(
+            store: SettingsStore(defaults: defaults), credentials: credentials,
+            loginItem: LoginItemController(service: ResultSurfaceLoginItem())
+        )
+        let editor = EditorViewModel(apiClient: api, credentials: credentials, clipboard: clipboard, history: history)
+        let host = NSHostingView(rootView: EditorView(
+            editor: editor, history: history, settings: settings, openHistory: {}, openSettings: {}
+        ))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        host.sizingOptions = []
+        window.contentView = host
+        window.setContentSize(NSSize(width: 420, height: 500))
+        defer {
+            editor.cancel()
+            settings.beginShutdown()
+            window.contentView = nil
+            defaults.removePersistentDomain(forName: defaultsName)
+            Task { await api.finish("") }
+        }
+        await history.waitForInitialLoad()
+        await settings.waitForInitialLoad()
+        host.layoutSubtreeIfNeeded()
+
+        let container = try XCTUnwrap(textContainers(in: host).first)
+        let sourceInset = TextSurfaceAccessory.inset
+        let sourceSize = TextSurfaceAccessory.size
+        let clearTopInset = sourceInset * 2 + sourceSize
+
+        func verifyStableGeometry(cursor: NSCursor, enabled: Bool, file: StaticString = #filePath, line: UInt = #line) throws {
+            host.layoutSubtreeIfNeeded()
+            container.layoutSubtreeIfNeeded()
+            XCTAssertEqual(window.contentView?.bounds.size.width ?? 0, 420, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(window.contentView?.bounds.size.height ?? 0, 500, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(container.frame.width, 388, accuracy: 0.5, "Editor surface must keep the 16-point horizontal margins", file: file, line: line)
+            XCTAssertEqual(container.frame.height, 149, accuracy: 0.5, file: file, line: line)
+            let accessory = try XCTUnwrap(container.accessoryButtonFrame, file: file, line: line)
+            XCTAssertEqual(accessory.size.width, sourceSize, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(accessory.size.height, sourceSize, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(accessory.maxX, container.bounds.maxX - sourceInset, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(accessory.maxY, container.bounds.maxY - sourceInset, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(container.scrollView.scrollerInsets.top, clearTopInset, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(container.scrollView.scrollerInsets.left, 0, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(container.scrollView.scrollerInsets.bottom, 0, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(container.scrollView.scrollerInsets.right, 0, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(container.scrollView.contentView.bounds.width, 388, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(container.scrollView.contentView.bounds.height, 149, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(container.trailingAccessoryButton?.isEnabled, enabled, file: file, line: line)
+            XCTAssertTrue(container.accessoryCursor === cursor, file: file, line: line)
+        }
+
+        // Empty editor: the clear-button slot and scroll padding already exist,
+        // but the button is inactive and does not promise a click.
+        XCTAssertEqual(editor.state, .empty)
+        try verifyStableGeometry(cursor: .arrow, enabled: false)
+        XCTAssertFalse(EditorView.primaryActionIsEnabled(
+            canSubmit: editor.canSubmit,
+            canCancel: editor.canCancel,
+            canChangeAppliedSettings: settings.canChangeAppliedSettings
+        ))
+
+        // Typing enables both the primary action and the clear button.
+        editor.source = "Вымышленный исходник"
+        try await waitUntil(in: host) { container.trailingAccessoryButton?.isEnabled == true }
+        XCTAssertEqual(editor.state, .ready)
+        try verifyStableGeometry(cursor: .pointingHand, enabled: true)
+        XCTAssertTrue(EditorView.primaryActionIsEnabled(
+            canSubmit: editor.canSubmit,
+            canCancel: editor.canCancel,
+            canChangeAppliedSettings: settings.canChangeAppliedSettings
+        ))
+
+        // Loading hides clear without moving its slot or scroll inset; cancel stays available.
+        editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture")
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !(await api.isWaiting) && ContinuousClock.now < deadline { await Task.yield() }
+        let waiting = await api.isWaiting
+        XCTAssertTrue(waiting)
+        try await waitUntil(in: host) { editor.state == .loading && container.trailingAccessoryButton?.isEnabled == false }
+        XCTAssertTrue(editor.canCancel)
+        try verifyStableGeometry(cursor: .arrow, enabled: false)
+        XCTAssertTrue(EditorView.primaryActionIsEnabled(
+            canSubmit: editor.canSubmit,
+            canCancel: editor.canCancel,
+            canChangeAppliedSettings: settings.canChangeAppliedSettings
+        ))
+
+        // Cancelling restores the original text and re-enables clear in the same slot.
+        editor.cancel()
+        try await waitUntil(in: host) { editor.state == .cancelled && container.trailingAccessoryButton?.isEnabled == true }
+        try verifyStableGeometry(cursor: .pointingHand, enabled: true)
+
+        // Clearing returns to the empty state without changing the layout.
+        editor.clear()
+        try await waitUntil(in: host) { editor.state == .empty && editor.source.isEmpty && container.trailingAccessoryButton?.isEnabled == false }
+        try verifyStableGeometry(cursor: .arrow, enabled: false)
+        await history.flushPendingPersistence()
+    }
+
+    func testDisabledButtonStylesUseDesignPaletteAndIgnoreHover() {
+        _ = NSApplication.shared
+
+        assertColor(
+            PrototypePrimaryButtonStyle.foreground(isEnabled: true, state: .ready),
+            equals: .white
+        )
+        assertColor(
+            PrototypePrimaryButtonStyle.background(
+                isEnabled: true, state: .ready, isHovering: false, isPressed: false
+            ),
+            equals: AppTheme.accent
+        )
+        assertColor(
+            PrototypePrimaryButtonStyle.background(
+                isEnabled: true, state: .ready, isHovering: true, isPressed: false
+            ),
+            equals: AppTheme.accentHover
+        )
+        assertColor(
+            PrototypePrimaryButtonStyle.background(
+                isEnabled: true, state: .ready, isHovering: false, isPressed: true
+            ),
+            equals: AppTheme.accentHover
+        )
+        assertColor(
+            PrototypePrimaryButtonStyle.foreground(isEnabled: false, state: .ready),
+            equals: AppTheme.textFaint
+        )
+        assertColor(
+            PrototypePrimaryButtonStyle.background(
+                isEnabled: false, state: .ready, isHovering: true, isPressed: true
+            ),
+            equals: AppTheme.line
+        )
+
+        assertColor(
+            PrototypePrimaryButtonStyle.foreground(isEnabled: true, state: .loading),
+            equals: AppTheme.text
+        )
+        assertColor(
+            PrototypePrimaryButtonStyle.background(
+                isEnabled: true, state: .loading, isHovering: false, isPressed: false
+            ),
+            equals: AppTheme.surface
+        )
+        assertColor(
+            PrototypePrimaryButtonStyle.background(
+                isEnabled: true, state: .loading, isHovering: true, isPressed: false
+            ),
+            equals: AppTheme.line.opacity(0.55)
+        )
+        assertColor(
+            PrototypePrimaryButtonStyle.background(
+                isEnabled: true, state: .loading, isHovering: false, isPressed: true
+            ),
+            equals: AppTheme.line
+        )
+
+        assertColor(
+            SettingsSecondaryButtonStyle.foreground(isEnabled: true),
+            equals: AppTheme.text
+        )
+        assertColor(
+            SettingsSecondaryButtonStyle.foreground(isEnabled: false),
+            equals: AppTheme.textFaint
+        )
+        assertColor(
+            SettingsSecondaryButtonStyle.background(
+                isEnabled: true, isHovering: false, isPressed: false
+            ),
+            equals: AppTheme.raised
+        )
+        assertColor(
+            SettingsSecondaryButtonStyle.background(
+                isEnabled: true, isHovering: true, isPressed: false
+            ),
+            equals: AppTheme.surface
+        )
+        assertColor(
+            SettingsSecondaryButtonStyle.background(
+                isEnabled: false, isHovering: true, isPressed: true
+            ),
+            equals: AppTheme.surface
+        )
+        assertColor(
+            SettingsSecondaryButtonStyle.border(isEnabled: true),
+            equals: AppTheme.lineStrong
+        )
+        assertColor(
+            SettingsSecondaryButtonStyle.border(isEnabled: false),
+            equals: AppTheme.line
+        )
+
+        assertColor(
+            SettingsSaveButtonStyle.foreground(isEnabled: true),
+            equals: .white
+        )
+        assertColor(
+            SettingsSaveButtonStyle.foreground(isEnabled: false),
+            equals: AppTheme.textFaint
+        )
+        assertColor(
+            SettingsSaveButtonStyle.background(
+                isEnabled: true, isHovering: false, isPressed: false
+            ),
+            equals: AppTheme.accent
+        )
+        assertColor(
+            SettingsSaveButtonStyle.background(
+                isEnabled: true, isHovering: true, isPressed: false
+            ),
+            equals: AppTheme.accentHover
+        )
+        assertColor(
+            SettingsSaveButtonStyle.background(
+                isEnabled: false, isHovering: true, isPressed: true
+            ),
+            equals: AppTheme.line
+        )
+    }
+
+    func testPrimaryActionDisabledWhileSettingsSaveButCancelRemainsAvailable() async throws {
+        _ = NSApplication.shared
+        let api = ResultSurfaceAPI()
+        let credentials = ResultSurfaceSaveCredentials()
+        let history = HistoryStore(persistence: ResultSurfaceHistory())
+        let editor = EditorViewModel(
+            apiClient: api,
+            credentials: ResultSurfaceCredentials(),
+            clipboard: ResultSurfaceClipboard(),
+            history: history
+        )
+        let defaultsName = "rusifikator-settings-save-state-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        let settings = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            loginItem: LoginItemController(service: ResultSurfaceLoginItem())
+        )
+        defer {
+            editor.cancel()
+            settings.beginShutdown()
+            defaults.removePersistentDomain(forName: defaultsName)
+            Task {
+                await credentials.finishWrite()
+                await api.finish("")
+            }
+        }
+        await settings.waitForInitialLoad()
+        settings.draftAPIKey = "synthetic-key"
+        let saveTask = Task { await settings.save() }
+        await credentials.waitForWrite()
+        XCTAssertTrue(settings.isSaving)
+        XCTAssertFalse(settings.canChangeAppliedSettings)
+
+        editor.source = "Вымышленный исходник"
+        XCTAssertTrue(editor.canSubmit)
+        XCTAssertFalse(EditorView.primaryActionIsEnabled(
+            canSubmit: editor.canSubmit,
+            canCancel: editor.canCancel,
+            canChangeAppliedSettings: settings.canChangeAppliedSettings
+        ), "Saving settings must disable a submit that cannot be cancelled")
+
+        editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture")
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !(await api.isWaiting) && ContinuousClock.now < deadline { await Task.yield() }
+        let waiting = await api.isWaiting
+        XCTAssertTrue(waiting)
+        XCTAssertTrue(editor.canCancel)
+        XCTAssertTrue(EditorView.primaryActionIsEnabled(
+            canSubmit: editor.canSubmit,
+            canCancel: editor.canCancel,
+            canChangeAppliedSettings: settings.canChangeAppliedSettings
+        ), "Cancel must stay available while settings are saving")
+        editor.cancel()
+
+        await credentials.finishWrite()
+        let didSave = await saveTask.value
+        XCTAssertTrue(didSave)
+        XCTAssertFalse(settings.isSaving)
+        XCTAssertTrue(settings.canChangeAppliedSettings)
+    }
+
+    private func assertColor(
+        _ color: Color,
+        equals expected: Color,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        guard let actual = NSColor(color).usingColorSpace(.sRGB),
+              let target = NSColor(expected).usingColorSpace(.sRGB) else {
+            XCTFail("Could not resolve colors in sRGB", file: file, line: line)
+            return
+        }
+        XCTAssertEqual(actual.redComponent, target.redComponent, accuracy: 0.002, file: file, line: line)
+        XCTAssertEqual(actual.greenComponent, target.greenComponent, accuracy: 0.002, file: file, line: line)
+        XCTAssertEqual(actual.blueComponent, target.blueComponent, accuracy: 0.002, file: file, line: line)
+        XCTAssertEqual(actual.alphaComponent, target.alphaComponent, accuracy: 0.002, file: file, line: line)
+    }
+
     private func textViews(in view: NSView) -> [NSTextView] {
         (view as? NSTextView).map { [$0] } ?? view.subviews.flatMap { textViews(in: $0) }
     }
@@ -209,6 +517,10 @@ final class EditorResultSurfaceTests: XCTestCase {
         )
     }
 
+    private func textContainers(in view: NSView) -> [AlignedTextContainer] {
+        (view as? AlignedTextContainer).map { [$0] } ?? view.subviews.flatMap { textContainers(in: $0) }
+    }
+
     private func waitForText(_ text: String, in host: NSView) async throws -> NSTextView {
         try await waitUntil(in: host) { self.textViews(in: host).contains { $0.string == text } }
         return try XCTUnwrap(textViews(in: host).first { $0.string == text })
@@ -252,6 +564,26 @@ private actor ResultSurfaceCredentials: AsyncCredentialStoring {
     }
     func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) async throws {}
     func deleteAPIKey(operation: CredentialWriteOperation) async throws {}
+}
+private actor ResultSurfaceSaveCredentials: AsyncCredentialStoring {
+    private var write: CheckedContinuation<Void, any Error>?
+    func apiKey(for providerURL: URL) async throws -> String? { nil }
+    func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) async throws {
+        operation.markStarted()
+        try await withCheckedThrowingContinuation { write = $0 }
+    }
+    func deleteAPIKey(operation: CredentialWriteOperation) async throws {}
+    func waitForWrite() async {
+        for _ in 0..<500 {
+            if write != nil { return }
+            await Task.yield()
+        }
+        XCTFail("Expected a pending credential write")
+    }
+    func finishWrite() {
+        write?.resume()
+        write = nil
+    }
 }
 private struct ResultSurfaceHistory: HistoryPersisting {
     func load(maximumEntryCount: Int) async -> HistoryLoadResult { .loaded([]) }

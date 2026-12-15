@@ -96,9 +96,7 @@ struct EditorView: View {
             isFocused: $sourceIsFocused,
             placeholder: "Вставь сюда надиктованный текст…",
             isEditable: editor.isSourceEditable,
-            trailingAccessoryButton: editor.source.isEmpty
-                ? nil
-                : Self.accessoryButton(isEnabled: clearIsAvailable),
+            trailingAccessoryButton: Self.accessoryButton(isEnabled: clearIsAvailable),
             accessibilityLabel: "Исходная расшифровка",
             accessibilityHint: "Вставь текст, который нужно обработать"
         )
@@ -117,7 +115,6 @@ struct EditorView: View {
             }
             .buttonStyle(FloatingIconButtonStyle(surface: sourceSurface))
             .disabled(!clearIsAvailable)
-            .opacity(editor.source.isEmpty ? 0 : 1)
             .help("Очистить исходный и готовый текст")
             .accessibilityLabel("Очистить текст")
             .padding(TextSurfaceAccessory.inset)
@@ -166,13 +163,8 @@ struct EditorView: View {
             .frame(maxWidth: .infinity)
             .frame(height: 38)
         }
-        .buttonStyle(
-            PrototypePrimaryButtonStyle(
-                state: editor.state,
-                enabled: editor.canSubmit || editor.canCancel
-            )
-        )
-        .disabled((!editor.canSubmit || !settings.canChangeAppliedSettings) && !editor.canCancel)
+        .buttonStyle(PrototypePrimaryButtonStyle(state: editor.state))
+        .disabled(!primaryActionIsEnabled)
         .keyboardShortcut(.return, modifiers: .command)
         .padding(.top, 10)
         .accessibilityHint(
@@ -412,41 +404,90 @@ struct EditorView: View {
         }
     }
 
+    private var primaryActionIsEnabled: Bool {
+        Self.primaryActionIsEnabled(
+            canSubmit: editor.canSubmit,
+            canCancel: editor.canCancel,
+            canChangeAppliedSettings: settings.canChangeAppliedSettings
+        )
+    }
+
+    static func primaryActionIsEnabled(
+        canSubmit: Bool,
+        canCancel: Bool,
+        canChangeAppliedSettings: Bool
+    ) -> Bool {
+        canCancel || (canSubmit && canChangeAppliedSettings)
+    }
+
     private var shortcutColor: Color {
-        editor.canSubmit ? .white.opacity(0.74) : AppTheme.textFaint
+        primaryActionIsEnabled ? .white.opacity(0.74) : AppTheme.textFaint
     }
 }
 
-private struct PrototypePrimaryButtonStyle: ButtonStyle {
+struct PrototypePrimaryButtonStyle: ButtonStyle {
     let state: EditorState
-    let enabled: Bool
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(foreground)
-            .background(
-                background(configuration.isPressed),
-                in: RoundedRectangle(cornerRadius: 8)
-            )
-            .offset(y: configuration.isPressed && enabled ? 1 : 0)
-            .pointerStyle(enabled ? .link : nil)
+        StyleBody(state: state, configuration: configuration)
     }
 
-    private var foreground: Color {
-        if state == .loading {
-            return AppTheme.text
+    private struct StyleBody: View {
+        let state: EditorState
+        let configuration: ButtonStyleConfiguration
+
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovering = false
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(
+                    PrototypePrimaryButtonStyle.foreground(
+                        isEnabled: isEnabled,
+                        state: state
+                    )
+                )
+                .background(
+                    PrototypePrimaryButtonStyle.background(
+                        isEnabled: isEnabled,
+                        state: state,
+                        isHovering: isHovering,
+                        isPressed: configuration.isPressed
+                    ),
+                    in: RoundedRectangle(cornerRadius: 8)
+                )
+                .overlay {
+                    if state == .loading {
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(AppTheme.lineStrong, lineWidth: 1)
+                    }
+                }
+                .offset(y: configuration.isPressed && isEnabled ? 1 : 0)
+                .pointerStyle(isEnabled ? .link : nil)
+                .onHover { isHovering = $0 }
         }
-        return enabled ? .white : AppTheme.textFaint
     }
 
-    private func background(_ pressed: Bool) -> Color {
+    static func foreground(isEnabled: Bool, state: EditorState) -> Color {
         if state == .loading {
-            return AppTheme.surface
+            return isEnabled ? AppTheme.text : AppTheme.textFaint
         }
-        guard enabled else {
-            return Color(red: 0.812, green: 0.827, blue: 0.816)
+        return isEnabled ? .white : AppTheme.textFaint
+    }
+
+    static func background(
+        isEnabled: Bool,
+        state: EditorState,
+        isHovering: Bool,
+        isPressed: Bool
+    ) -> Color {
+        if state == .loading {
+            guard isEnabled else { return AppTheme.surface }
+            if isPressed { return AppTheme.line }
+            return isHovering ? AppTheme.line.opacity(0.55) : AppTheme.surface
         }
-        return pressed ? AppTheme.accentHover : AppTheme.accent
+        guard isEnabled else { return AppTheme.line }
+        return isHovering || isPressed ? AppTheme.accentHover : AppTheme.accent
     }
 }
 

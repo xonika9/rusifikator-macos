@@ -994,37 +994,106 @@ struct SettingsView: View {
     }
 }
 
-private struct SettingsSecondaryButtonStyle: ButtonStyle {
+struct SettingsSecondaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(AppTheme.text)
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(
-                configuration.isPressed ? AppTheme.surface : AppTheme.raised,
-                in: RoundedRectangle(cornerRadius: 7)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 7)
-                    .stroke(AppTheme.lineStrong, lineWidth: 1)
-            }
-            .pointerStyle(.link)
+        StyleBody(configuration: configuration)
+    }
+
+    private struct StyleBody: View {
+        let configuration: ButtonStyleConfiguration
+
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(
+                    SettingsSecondaryButtonStyle.foreground(isEnabled: isEnabled)
+                )
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(
+                    SettingsSecondaryButtonStyle.background(
+                        isEnabled: isEnabled,
+                        isHovering: isHovering,
+                        isPressed: configuration.isPressed
+                    ),
+                    in: RoundedRectangle(cornerRadius: 7)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(
+                            SettingsSecondaryButtonStyle.border(isEnabled: isEnabled),
+                            lineWidth: 1
+                        )
+                }
+                .pointerStyle(isEnabled ? .link : nil)
+                .onHover { isHovering = $0 }
+        }
+    }
+
+    static func foreground(isEnabled: Bool) -> Color {
+        isEnabled ? AppTheme.text : AppTheme.textFaint
+    }
+
+    static func background(
+        isEnabled: Bool,
+        isHovering: Bool,
+        isPressed: Bool
+    ) -> Color {
+        guard isEnabled else { return AppTheme.surface }
+        return isHovering || isPressed ? AppTheme.surface : AppTheme.raised
+    }
+
+    static func border(isEnabled: Bool) -> Color {
+        isEnabled ? AppTheme.lineStrong : AppTheme.line
     }
 }
 
-private struct SettingsSaveButtonStyle: ButtonStyle {
+struct SettingsSaveButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14)
-            .frame(minWidth: 92, minHeight: 32)
-            .background(
-                configuration.isPressed ? AppTheme.accentHover : AppTheme.accent,
-                in: RoundedRectangle(cornerRadius: 7)
-            )
-            .offset(y: configuration.isPressed ? 1 : 0)
-            .pointerStyle(.link)
+        StyleBody(configuration: configuration)
+    }
+
+    private struct StyleBody: View {
+        let configuration: ButtonStyleConfiguration
+
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(
+                    SettingsSaveButtonStyle.foreground(isEnabled: isEnabled)
+                )
+                .padding(.horizontal, 14)
+                .frame(minWidth: 92, minHeight: 32)
+                .background(
+                    SettingsSaveButtonStyle.background(
+                        isEnabled: isEnabled,
+                        isHovering: isHovering,
+                        isPressed: configuration.isPressed
+                    ),
+                    in: RoundedRectangle(cornerRadius: 7)
+                )
+                .offset(y: configuration.isPressed && isEnabled ? 1 : 0)
+                .pointerStyle(isEnabled ? .link : nil)
+                .onHover { isHovering = $0 }
+        }
+    }
+
+    static func foreground(isEnabled: Bool) -> Color {
+        isEnabled ? .white : AppTheme.textFaint
+    }
+
+    static func background(
+        isEnabled: Bool,
+        isHovering: Bool,
+        isPressed: Bool
+    ) -> Color {
+        guard isEnabled else { return AppTheme.line }
+        return isHovering || isPressed ? AppTheme.accentHover : AppTheme.accent
     }
 }
