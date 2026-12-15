@@ -81,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applicationShouldTerminate(
         _ sender: NSApplication
     ) -> NSApplication.TerminateReply {
+        guard !isTerminating else { return .terminateLater }
         cancelUpdaterStartup()
         credentials.beginShutdown()
         settings.beginShutdown()
@@ -100,12 +101,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         _ sender: NSApplication,
         hasVisibleWindows flag: Bool
     ) -> Bool {
+        guard !isTerminating else { return false }
         coordinator.page = .editor
         showPopover()
         return true
     }
 
     func openSettings() {
+        guard !isTerminating else { return }
         coordinator.page = .settings
         showPopover()
     }
@@ -117,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Another copy of the application was started and asked this one to come
     /// forward instead of opening a second menu bar icon.
     private func activateFromAnotherInstance() {
+        guard !isTerminating else { return }
         NSApplication.shared.activate()
         coordinator.page = .editor
         showPopover()
@@ -207,6 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     @objc
     private func statusItemClicked(_ sender: Any?) {
+        guard !isTerminating else { return }
         guard let event = NSApplication.shared.currentEvent else {
             togglePopover()
             return
@@ -239,7 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func showPopover() {
-        guard let button = statusItem?.button else {
+        guard !isTerminating, let button = statusItem?.button else {
             return
         }
 

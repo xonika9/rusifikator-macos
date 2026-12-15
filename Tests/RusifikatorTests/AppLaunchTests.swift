@@ -163,6 +163,72 @@ final class AppLaunchTests: XCTestCase {
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
     }
 
+    func testDuplicateTerminationBlocksUIEntriesAndRepliesOnceAfterPersistenceCompletes() async throws {
+        let scheduler = LaunchScheduler()
+        var created = 0
+        let replied = expectation(description: "Termination reply received by isolated sink")
+        let premature = expectation(description: "Reply must wait for pending history write")
+        premature.isInverted = true
+        var replies = 0
+        var writeCompleted = false
+        let persistence = TerminationHistory()
+        let history = HistoryStore(persistence: persistence)
+        await history.waitForInitialLoad()
+        history.record(source: "synthetic", result: "synthetic")
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !(await persistence.isWriting) && ContinuousClock.now < deadline { await Task.yield() }
+        let writing = await persistence.isWriting
+        XCTAssertTrue(writing)
+        let delegate = makeDelegate(makeUpdater: { _ in created += 1; return LaunchUpdater() },
+                                    scheduler: scheduler, history: history,
+                                    replyToTermination: { sender, allowed in
+            XCTAssertTrue(sender === NSApplication.shared)
+            XCTAssertTrue(allowed)
+            replies += 1
+            if !writeCompleted { premature.fulfill() }
+            replied.fulfill()
+        })
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        let app = NSApplication.shared
+        let popover = try popover(of: delegate)
+        XCTAssertNil(popover.contentViewController)
+        XCTAssertEqual(delegate.applicationShouldTerminate(app), .terminateLater)
+        XCTAssertEqual(delegate.applicationShouldTerminate(app), .terminateLater)
+        delegate.coordinator.page = .history
+
+        delegate.openSettings()
+        XCTAssertFalse(delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false))
+        SingleInstanceGate.shared.onActivationRequest?()
+        delegate.perform(NSSelectorFromString("statusItemClicked:"), with: nil)
+        scheduler.run()
+
+        XCTAssertNil(popover.contentViewController)
+        XCTAssertFalse(popover.isShown)
+        XCTAssertEqual(created, 0)
+        guard case .history = delegate.coordinator.page else {
+            return XCTFail("Blocked shutdown must not change the page")
+        }
+        await fulfillment(of: [premature], timeout: 0.05)
+        XCTAssertEqual(replies, 0, "Duplicate termination must not reply early")
+        writeCompleted = true
+        await persistence.complete()
+        await fulfillment(of: [replied], timeout: 2)
+        XCTAssertEqual(replies, 1)
+
+        XCTAssertEqual(delegate.applicationShouldTerminate(app), .terminateLater)
+        delegate.openSettings()
+        XCTAssertFalse(delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false))
+        SingleInstanceGate.shared.onActivationRequest?()
+        delegate.perform(NSSelectorFromString("statusItemClicked:"), with: nil)
+        scheduler.run()
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertEqual(replies, 1, "Duplicate termination must not send a second reply")
+        XCTAssertEqual(created, 0)
+        XCTAssertNil(popover.contentViewController)
+        XCTAssertFalse(popover.isShown)
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+    }
+
     func testStartupFailureNeverAttachesCheckerOrExposesErrorDetail() {
         let scheduler = LaunchScheduler()
         let service = LaunchUpdater()
