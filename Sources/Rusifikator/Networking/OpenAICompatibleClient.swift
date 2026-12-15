@@ -220,6 +220,7 @@ struct OpenAICompatibleClient: Sendable {
                     try Task.checkCancellation()
                     let lease = try await sessionOwner.acquire(origin: allowedOrigin, timeout: timeoutInterval)
                     let transfer = StreamingRequest(
+                        request: request,
                         maximumBytes: Self.maximumResponseBytes,
                         allowedOrigin: allowedOrigin,
                         requestCode: requestCode,
@@ -411,6 +412,7 @@ struct OpenAICompatibleClient: Sendable {
 private enum ResponseBody: Sendable { case json(Data), streamed(String) }
 
 private final class StreamingRequest: NSObject, @unchecked Sendable {
+    private let originalRequest: URLRequest
     private let maximumBytes: Int
     private let allowedOrigin: ProviderOrigin
     private let requestCode: String
@@ -434,6 +436,7 @@ private final class StreamingRequest: NSObject, @unchecked Sendable {
     private var cancellationRequested = false
 
     init(
+        request: URLRequest,
         maximumBytes: Int,
         allowedOrigin: ProviderOrigin,
         requestCode: String,
@@ -443,6 +446,7 @@ private final class StreamingRequest: NSObject, @unchecked Sendable {
         partialPreviewEnabled: Bool,
         onPreview: @escaping @Sendable (String) -> Void
     ) {
+        self.originalRequest = request
         self.partialPreviewEnabled = partialPreviewEnabled
         self.onPreview = onPreview
         self.maximumBytes = maximumBytes
@@ -564,16 +568,19 @@ extension StreamingRequest: URLSessionDataDelegate {
                 expectedBodyBytes: httpResponse.expectedContentLength
             )
         )
-        if (300..<400).contains(httpResponse.statusCode),
-           let location = httpResponse.value(forHTTPHeaderField: "Location"),
-           let redirectURL = URL(
-               string: location,
-               relativeTo: httpResponse.url
-           )?.absoluteURL,
-           !allowedOrigin.permits(redirectURL) {
-            completionHandler(.cancel)
-            finish(.failure(APIError.unsafeRedirect), cancelTask: true)
-            return
+        if (300..<400).contains(httpResponse.statusCode) {
+            guard let responseURL = httpResponse.url,
+                  allowedOrigin.permits(responseURL),
+                  let location = httpResponse.value(forHTTPHeaderField: "Location"),
+                  let redirectURL = URL(
+                      string: location,
+                      relativeTo: responseURL
+                  )?.absoluteURL,
+                  allowedOrigin.permits(redirectURL) else {
+                completionHandler(.cancel)
+                finish(.failure(APIError.unsafeRedirect), cancelTask: true)
+                return
+            }
         }
         if let error = error(for: httpResponse.statusCode) {
             completionHandler(.cancel)
@@ -657,12 +664,21 @@ extension StreamingRequest: URLSessionTaskDelegate {
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
         lock.withLock { redirected = true }
-        guard let url = request.url, allowedOrigin.permits(url) else {
+        let statusCode = response.statusCode
+        guard statusCode == 307 || statusCode == 308,
+              let responseURL = response.url,
+              allowedOrigin.permits(responseURL),
+              let url = request.url,
+              allowedOrigin.permits(url),
+              request.httpMethod == "POST" else {
             completionHandler(nil)
             finish(.failure(APIError.unsafeRedirect), cancelTask: true)
             return
         }
-        completionHandler(request)
+        var redirectedRequest = originalRequest
+        redirectedRequest.url = url
+        redirectedRequest.httpMethod = "POST"
+        completionHandler(redirectedRequest)
     }
 
     func urlSession(

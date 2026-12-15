@@ -981,6 +981,198 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(capturedRequests.last?.authorization, "Bearer key")
     }
 
+    func testRedirectChainRejectsUnsafeSecondHopInJSONAndStreamingModes() async throws {
+        let initialURL = try XCTUnwrap(
+            URL(string: "https://example.com/v1/chat/completions")
+        )
+        let allowedURL = try XCTUnwrap(
+            URL(string: "https://example.com/redirected/v1/chat/completions")
+        )
+        enum Attack {
+            case target(String)
+            case method(String)
+            case invalidLocation(String)
+        }
+        let attacks: [(String, Attack)] = [
+            ("https downgrade", .target("http://example.com/redirected/v1/chat/completions")),
+            ("different host", .target("https://attacker.example/redirected/v1/chat/completions")),
+            ("different port", .target("https://example.com:8443/redirected/v1/chat/completions")),
+            ("method downgrade", .method("https://example.com/redirected/v1/chat/completions")),
+            ("invalid target", .invalidLocation("https://[invalid"))
+        ]
+
+        for streaming in [false, true] {
+            for (name, attack) in attacks {
+                let lock = NSLock()
+                var requestedURLs: [URL] = []
+                let previews = LockedMessages()
+                URLProtocolStub.handler = { request in
+                    let url = try XCTUnwrap(request.url)
+                    lock.withLock {
+                        requestedURLs.append(url)
+                    }
+                    if url == initialURL {
+                        var redirected = URLRequest(url: allowedURL)
+                        redirected.httpMethod = "POST"
+                        return .init(
+                            statusCode: 307,
+                            headers: ["Location": allowedURL.absoluteString],
+                            body: Data(),
+                            redirectRequest: redirected
+                        )
+                    }
+                    XCTAssertEqual(url, allowedURL, "\(name), streaming: \(streaming)")
+                    switch attack {
+                    case let .target(target):
+                        var redirected = URLRequest(url: URL(string: target)!)
+                        redirected.httpMethod = "POST"
+                        return .init(
+                            statusCode: 307,
+                            headers: ["Location": target],
+                            body: Data(),
+                            redirectRequest: redirected
+                        )
+                    case let .method(target):
+                        return .init(
+                            statusCode: 307,
+                            headers: ["Location": target],
+                            body: Data(),
+                            redirectRequest: URLRequest(url: URL(string: target)!)
+                        )
+                    case let .invalidLocation(target):
+                        return .init(
+                            statusCode: 307,
+                            headers: ["Location": target],
+                            body: Data()
+                        )
+                    }
+                }
+
+                do {
+                    _ = try await makeClient().clean(
+                        text: "TEXT",
+                        baseURL: URL(string: "https://example.com")!,
+                        model: "model",
+                        apiKey: "key",
+                        systemPrompt: "SYSTEM",
+                        partialPreviewEnabled: streaming,
+                        onPreview: { previews.append($0) }
+                    )
+                    XCTFail("\(name) redirect accepted (streaming: \(streaming))")
+                } catch {
+                    XCTAssertEqual(
+                        error as? APIError,
+                        .unsafeRedirect,
+                        "\(name), streaming: \(streaming)"
+                    )
+                }
+
+                let captured = lock.withLock { requestedURLs }
+                XCTAssertEqual(
+                    captured.count,
+                    2,
+                    "\(name), streaming: \(streaming)"
+                )
+                XCTAssertTrue(
+                    captured.allSatisfy { $0.host == "example.com" },
+                    "\(name), streaming: \(streaming)"
+                )
+                XCTAssertTrue(
+                    previews.values.isEmpty,
+                    "\(name), streaming: \(streaming)"
+                )
+            }
+        }
+    }
+
+    func testSameOrigin307And308RedirectsPreservePOSTBodyAuthorizationAndRequestID() async throws {
+        let initialURL = try XCTUnwrap(
+            URL(string: "https://example.com/v1/chat/completions")
+        )
+        let redirectedURL = try XCTUnwrap(
+            URL(string: "https://example.com/redirected/v1/chat/completions")
+        )
+        let requestID = fixedRequestID
+
+        for statusCode in [307, 308] {
+            for streaming in [false, true] {
+                let lock = NSLock()
+                var captured: [(
+                    url: URL,
+                    method: String?,
+                    authorization: String?,
+                    requestID: String?,
+                    body: Data?
+                )] = []
+                URLProtocolStub.handler = { request in
+                    let url = try XCTUnwrap(request.url)
+                    let body = try? requestBody(request)
+                    lock.withLock {
+                        captured.append((
+                            url,
+                            request.httpMethod,
+                            request.value(forHTTPHeaderField: "Authorization"),
+                            request.value(forHTTPHeaderField: "X-Request-ID"),
+                            body
+                        ))
+                    }
+                    if url == initialURL {
+                        var stripped = URLRequest(url: redirectedURL)
+                        stripped.httpMethod = "POST"
+                        return .init(
+                            statusCode: statusCode,
+                            headers: ["Location": redirectedURL.absoluteString],
+                            body: Data(),
+                            redirectRequest: stripped
+                        )
+                    }
+                    XCTAssertEqual(url, redirectedURL)
+                    if streaming {
+                        let body = #"data: {"choices":[{"index":0,"delta":{"content":"Готово"},"finish_reason":"stop"}]}"#
+                            + "\n\ndata: [DONE]\n\n"
+                        return .init(
+                            headers: ["Content-Type": "text/event-stream"],
+                            body: Data(body.utf8)
+                        )
+                    }
+                    return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
+                }
+
+                let result = try await makeClient().clean(
+                    text: "TEXT",
+                    baseURL: URL(string: "https://example.com")!,
+                    model: "model",
+                    apiKey: "key",
+                    systemPrompt: "SYSTEM",
+                    requestID: requestID,
+                    partialPreviewEnabled: streaming,
+                    onPreview: { _ in }
+                )
+                XCTAssertEqual(result, "Готово")
+
+                let requests = lock.withLock { captured }
+                XCTAssertEqual(requests.count, 2)
+                let followed = try XCTUnwrap(requests.last)
+                XCTAssertEqual(followed.url, redirectedURL)
+                XCTAssertEqual(followed.method, "POST")
+                XCTAssertEqual(followed.authorization, "Bearer key")
+                XCTAssertEqual(followed.requestID, requestID.uuidString)
+                let body = try XCTUnwrap(followed.body)
+                let json = try XCTUnwrap(
+                    JSONSerialization.jsonObject(with: body) as? [String: Any]
+                )
+                XCTAssertEqual(json["model"] as? String, "model")
+                XCTAssertEqual(json["stream"] as? Bool, streaming)
+                let messages = try XCTUnwrap(
+                    json["messages"] as? [[String: Any]]
+                )
+                XCTAssertEqual(messages.count, 2)
+                XCTAssertEqual(messages[0]["content"] as? String, "SYSTEM")
+                XCTAssertEqual(messages[1]["content"] as? String, "TEXT")
+            }
+        }
+    }
+
     func testSessionConfigurationIsEphemeralAndDoesNotWaitOrCache() {
         let configuration = OpenAICompatibleClient.makeConfiguration(
             protocolClasses: [URLProtocolStub.self]
