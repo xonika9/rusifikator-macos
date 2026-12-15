@@ -90,14 +90,9 @@ named `ed25519` created by Sparkle's `generate_keys`. It must never appear in
 the repository, the artifacts, the logs or the shipped application. Only the
 public half ships, as `SUPublicEDKey` in `Info.plist`.
 
-Back it up by hand and store it outside the repository:
-
-```sh
-.build/artifacts/sparkle/Sparkle/bin/generate_keys -x ~/Desktop/rusifikator-eddsa.key
-```
-
-Delete that file once it is somewhere safe. The public half can be printed at
-any time:
+Back it up by copying the `ed25519` Keychain item to a backup Keychain kept
+outside the repository; never export it to a file. The public half can be
+printed at any time:
 
 ```sh
 .build/artifacts/sparkle/Sparkle/bin/generate_keys -p
@@ -117,8 +112,8 @@ moved or overwritten; a mistake is corrected by the next version.
   the normal way. Its `appcast.xml` becomes current immediately, because the
   feed always points at the newest release.
 - **Published without `appcast.xml`.** Updating is broken for every installed
-  copy. Attach the missing file to that same release — the one case where an
-  existing release is amended, and it does not change the published image.
+  copy. Ship the next version the normal way with `appcast.xml` attached; never
+  amend the already-published release.
 - **The signing key is lost.** See above: a new version with a new public key,
   installed manually.
 
