@@ -362,6 +362,97 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertNil(store.persistenceErrorMessage)
     }
 
+    func testFailedClearRetryPreservesEntryRecordedWhileClearWriteIsPending() async throws {
+        let oldEntry = HistoryEntry(
+            source: "Старый исходник",
+            result: "Старый результат",
+            createdAt: Date(timeIntervalSince1970: 1)
+        )
+        let newEntry = HistoryEntry(
+            source: "Новый исходник",
+            result: "Новый результат",
+            createdAt: Date(timeIntervalSince1970: 2)
+        )
+        let persistence = ControlledHistoryPersistence(entries: [oldEntry])
+        await persistence.blockPersistCalls([1, 2])
+        await persistence.failPersistCalls([1])
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+
+        let clearTask = Task {
+            try await store.clear()
+        }
+        await persistence.waitForPersistCallCount(1)
+        store.record(
+            source: newEntry.source,
+            result: newEntry.result,
+            createdAt: newEntry.createdAt
+        )
+        await persistence.waitForPersistCallCount(2)
+
+        await persistence.releasePersistCall(1)
+        do {
+            try await clearTask.value
+            XCTFail("Expected the clear write to fail")
+        } catch {
+            XCTAssertEqual(store.entries.map(\.source), [newEntry.source, oldEntry.source])
+            XCTAssertNotNil(store.persistenceErrorMessage)
+        }
+
+        store.retryPersistence()
+        await persistence.releasePersistCall(2)
+        await store.flushPendingPersistence()
+
+        XCTAssertNil(store.persistenceErrorMessage)
+        XCTAssertEqual(store.entries.map(\.source), [newEntry.source])
+        let persistedSources = await persistence.persistedEntries().map(\.source)
+        XCTAssertEqual(persistedSources, [newEntry.source])
+    }
+
+    func testSecondClearAfterRecordClearsNewerEntryAndKeepsLaterRecord() async throws {
+        let oldEntry = HistoryEntry(
+            source: "Старый исходник",
+            result: "Старый результат",
+            createdAt: Date(timeIntervalSince1970: 1)
+        )
+        let persistence = ControlledHistoryPersistence(entries: [oldEntry])
+        await persistence.blockPersistCalls([1, 3])
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+
+        let firstClear = Task {
+            try await store.clear()
+        }
+        await persistence.waitForPersistCallCount(1)
+        store.record(
+            source: "Новый исходник",
+            result: "Новый результат",
+            createdAt: Date(timeIntervalSince1970: 2)
+        )
+        await persistence.waitForPersistCallCount(2)
+
+        let secondClear = Task {
+            try await store.clear()
+        }
+        await Task.yield()
+        await persistence.releasePersistCall(1)
+        await persistence.waitForPersistCallCount(3)
+
+        store.record(
+            source: "Последний исходник",
+            result: "Последний результат",
+            createdAt: Date(timeIntervalSince1970: 3)
+        )
+        await persistence.releasePersistCall(3)
+        try await firstClear.value
+        try await secondClear.value
+        await store.flushPendingPersistence()
+
+        XCTAssertEqual(store.entries.map(\.source), ["Последний исходник"])
+        let persistedSources = await persistence.persistedEntries().map(\.source)
+        XCTAssertEqual(persistedSources, ["Последний исходник"])
+    }
+
     func testConcurrentClearCallsShareOnePersistenceOperation() async throws {
         let persistence = ControlledHistoryPersistence()
         await persistence.blockPersistCalls([2])
@@ -384,6 +475,8 @@ final class HistoryStoreTests: XCTestCase {
         let finalCallCount = await persistence.persistCallCount()
         XCTAssertEqual(finalCallCount, 2)
         XCTAssertTrue(store.entries.isEmpty)
+        let persistedEntries = await persistence.persistedEntries()
+        XCTAssertTrue(persistedEntries.isEmpty)
     }
 
     func testRetryInFlightIsDeduplicatedAndExposesEveryTransition() async {
