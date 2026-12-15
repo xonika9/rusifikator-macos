@@ -231,8 +231,15 @@ struct OpenAICompatibleClient: Sendable {
                     )
                     do {
                         return try await transfer.load(request, lease: lease)
-                    } catch let error as URLError
-                        where error.code == .secureConnectionFailed && canRetrySecureConnectionFailure {
+                    } catch let error as URLError where error.code == .secureConnectionFailed {
+                        // A retry is safe only when no request bytes, response
+                        // headers, redirects, or body data were observed.
+                        guard !transfer.hadTransportProgress else {
+                            throw APIError.transport(requestCode: requestCode)
+                        }
+                        guard canRetrySecureConnectionFailure else {
+                            throw error
+                        }
                         let remaining = clock.now.duration(to: deadline)
                         let remainingSeconds = TimeInterval(remaining.components.seconds)
                             + TimeInterval(remaining.components.attoseconds) / 1e18
@@ -417,6 +424,9 @@ private final class StreamingRequest: NSObject, @unchecked Sendable {
     private var task: URLSessionDataTask?
     private var buffer = Data()
     private var receivedBytes = 0
+    private var sentRequestBytes = false
+    private var receivedResponseHeaders = false
+    private var redirected = false
     private var decoder: StreamingResponseDecoder?
     private let partialPreviewEnabled: Bool
     private let onPreview: @Sendable (String) -> Void
@@ -469,6 +479,12 @@ private final class StreamingRequest: NSObject, @unchecked Sendable {
             }
         } onCancel: {
             self.cancel()
+        }
+    }
+
+    var hadTransportProgress: Bool {
+        lock.withLock {
+            sentRequestBytes || receivedResponseHeaders || redirected || receivedBytes > 0
         }
     }
 
@@ -535,6 +551,7 @@ extension StreamingRequest: URLSessionDataDelegate {
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
+        lock.withLock { receivedResponseHeaders = true }
         guard let httpResponse = response as? HTTPURLResponse else {
             completionHandler(.cancel)
             finish(.failure(APIError.invalidResponse), cancelTask: true)
@@ -611,6 +628,17 @@ extension StreamingRequest: URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        guard bytesSent > 0 || totalBytesSent > 0 else { return }
+        lock.withLock { sentRequestBytes = true }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
         didFinishCollecting metrics: URLSessionTaskMetrics
     ) {
         diagnosticSink(
@@ -628,6 +656,7 @@ extension StreamingRequest: URLSessionTaskDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
+        lock.withLock { redirected = true }
         guard let url = request.url, allowedOrigin.permits(url) else {
             completionHandler(nil)
             finish(.failure(APIError.unsafeRedirect), cancelTask: true)
@@ -641,6 +670,11 @@ extension StreamingRequest: URLSessionTaskDelegate {
         task: URLSessionTask,
         didCompleteWithError error: (any Error)?
     ) {
+        lock.withLock {
+            // Task counters are a final guard if delegate callbacks race completion.
+            if task.countOfBytesSent > 0 { sentRequestBytes = true }
+            if task.countOfBytesReceived > 0 { receivedResponseHeaders = true }
+        }
         let lease = lock.withLock { () -> NetworkSessionOwner.Lease? in
             let lease = self.lease
             self.lease = nil
@@ -677,8 +711,7 @@ extension StreamingRequest: URLSessionTaskDelegate {
                     )
                 )
             } else if urlError.code == .secureConnectionFailed {
-                let receivedData = lock.withLock { receivedBytes > 0 }
-                finish(.failure(receivedData ? APIError.transport(requestCode: requestCode) : urlError))
+                finish(.failure(urlError))
             } else {
                 finish(.failure(APIError.transport(requestCode: requestCode)))
             }

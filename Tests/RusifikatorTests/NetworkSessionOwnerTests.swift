@@ -355,10 +355,156 @@ final class NetworkSessionOwnerTests: XCTestCase {
         do {
             _ = try await task.value
             XCTFail("Expected transport failure")
-        } catch let APIError.transport(requestCode) { XCTAssertEqual(requestCode.count, 8) }
+        } catch let APIError.transport(requestCode) {
+            XCTAssertEqual(requestCode.count, 8)
+            XCTAssertFalse(APIError.transport(requestCode: requestCode).localizedDescription.contains("не был отправлен"))
+        }
         catch { XCTFail("Unexpected error: \(error)") }
         XCTAssertEqual(ControlledNetworkProtocol.requests.count, 1)
         lease.release()
+        owner.close()
+        await owner.drain()
+    }
+
+    func testTLSFailureAfterResponseHeadersWithZeroBodyNeverRepeatsPost() async throws {
+        let owner = NetworkSessionOwner(protocolClasses: [ControlledNetworkProtocol.self])
+        let events = NetworkEvents()
+        let started = expectation(description: "POST delivered")
+        ControlledNetworkProtocol.prepare { _ in started.fulfill() }
+        defer { ControlledNetworkProtocol.reset(); owner.close() }
+        let client = OpenAICompatibleClient(sessionOwner: owner, diagnosticSink: { events.append($0) })
+        let id = UUID(uuidString: "A1B2C3D4-1111-2222-3333-444455556666")!
+        let task = Task {
+            try await client.clean(text: "A", baseURL: URL(string: "https://synthetic.invalid")!, model: "model", apiKey: "synthetic", systemPrompt: "SYSTEM", requestID: id)
+        }
+        await fulfillment(of: [started], timeout: 2)
+        ControlledNetworkProtocol.deliverResponseHeaders(authorization: "Bearer synthetic")
+        XCTAssertTrue(events.values.contains { if case .response = $0 { return true }; return false })
+        ControlledNetworkProtocol.onStart = { _ in
+            XCTFail("TLS failure after response headers must not retry")
+            ControlledNetworkProtocol.complete(authorization: "Bearer synthetic", content: "Unexpected retry")
+        }
+        ControlledNetworkProtocol.fail(authorization: "Bearer synthetic", error: URLError(.secureConnectionFailed))
+        do {
+            _ = try await task.value
+            XCTFail("Expected transport failure")
+        } catch {
+            XCTAssertEqual(error as? APIError, .transport(requestCode: "A1B2C3D4"))
+            XCTAssertFalse(error.localizedDescription.contains("не был отправлен"))
+        }
+        XCTAssertEqual(ControlledNetworkProtocol.requests.count, 1)
+        owner.close()
+        await owner.drain()
+    }
+
+    func testTLSFailureAfterTransmittedRequestBytesWithoutResponseNeverRepeatsPost() async throws {
+        let owner = NetworkSessionOwner(protocolClasses: [ControlledNetworkProtocol.self])
+        let started = expectation(description: "POST delivered")
+        ControlledNetworkProtocol.prepare { _ in started.fulfill() }
+        defer { ControlledNetworkProtocol.reset(); owner.close() }
+        let client = OpenAICompatibleClient(sessionOwner: owner, diagnosticSink: { _ in })
+        let id = UUID(uuidString: "A1B2C3D4-1111-2222-3333-444455556666")!
+        let task = Task {
+            try await client.clean(text: "A", baseURL: URL(string: "https://synthetic.invalid")!, model: "model", apiKey: "synthetic", systemPrompt: "SYSTEM", requestID: id)
+        }
+        await fulfillment(of: [started], timeout: 2)
+        ControlledNetworkProtocol.sendBodyBytes(
+            authorization: "Bearer synthetic",
+            bytesSent: 64,
+            totalBytesSent: 64,
+            totalBytesExpectedToSend: 128
+        )
+        ControlledNetworkProtocol.onStart = { _ in
+            XCTFail("Transmitted request bytes must not retry")
+            ControlledNetworkProtocol.complete(authorization: "Bearer synthetic", content: "Unexpected retry")
+        }
+        ControlledNetworkProtocol.fail(authorization: "Bearer synthetic", error: URLError(.secureConnectionFailed))
+        do {
+            _ = try await task.value
+            XCTFail("Expected transport failure")
+        } catch {
+            XCTAssertEqual(error as? APIError, .transport(requestCode: "A1B2C3D4"))
+            XCTAssertFalse(error.localizedDescription.contains("не был отправлен"))
+        }
+        XCTAssertEqual(ControlledNetworkProtocol.requests.count, 1)
+        owner.close()
+        await owner.drain()
+    }
+
+    func testTLSFailureAfterSameOriginRedirectNeverRepeatsPost() async throws {
+        let owner = NetworkSessionOwner(protocolClasses: [ControlledNetworkProtocol.self])
+        let started = expectation(description: "POST delivered")
+        ControlledNetworkProtocol.prepare { _ in started.fulfill() }
+        defer { ControlledNetworkProtocol.reset(); owner.close() }
+        let client = OpenAICompatibleClient(sessionOwner: owner, diagnosticSink: { _ in })
+        let id = UUID(uuidString: "A1B2C3D4-1111-2222-3333-444455556666")!
+        let task = Task {
+            try await client.clean(text: "A", baseURL: URL(string: "https://synthetic.invalid")!, model: "model", apiKey: "synthetic", systemPrompt: "SYSTEM", requestID: id)
+        }
+        await fulfillment(of: [started], timeout: 2)
+        ControlledNetworkProtocol.redirect(
+            authorization: "Bearer synthetic",
+            to: URL(string: "https://synthetic.invalid/redirected")!
+        )
+        ControlledNetworkProtocol.onStart = { _ in
+            XCTFail("A redirect must not be retried after TLS failure")
+        }
+        ControlledNetworkProtocol.fail(authorization: "Bearer synthetic", error: URLError(.secureConnectionFailed))
+        do {
+            _ = try await task.value
+            XCTFail("Expected transport failure")
+        } catch {
+            XCTAssertEqual(error as? APIError, .transport(requestCode: "A1B2C3D4"))
+            XCTAssertFalse(error.localizedDescription.contains("не был отправлен"))
+        }
+        XCTAssertEqual(ControlledNetworkProtocol.requests.count, 1)
+        owner.close()
+        await owner.drain()
+    }
+
+    func testPreSendTLSFailureRetriesOnceAfter500msAndNeverThirdTime() async throws {
+        let owner = NetworkSessionOwner(protocolClasses: [ControlledNetworkProtocol.self])
+        let clock = ManualNetworkClock()
+        let sleeps = expectation(description: "Deadline and half-second retry pause installed")
+        sleeps.expectedFulfillmentCount = 2
+        clock.onSleep = { sleeps.fulfill() }
+        let first = expectation(description: "First attempt")
+        let second = expectation(description: "Second attempt")
+        ControlledNetworkProtocol.prepare { _ in
+            if ControlledNetworkProtocol.requests.count == 1 { first.fulfill() }
+            else if ControlledNetworkProtocol.requests.count == 2 { second.fulfill() }
+            else { XCTFail("A pre-send TLS failure must never issue a third POST") }
+        }
+        defer { ControlledNetworkProtocol.reset(); owner.close() }
+        let events = NetworkEvents()
+        let client = OpenAICompatibleClient(sessionOwner: owner, clock: clock, diagnosticSink: { events.append($0) })
+        let id = UUID(uuidString: "A1B2C3D4-1111-2222-3333-444455556666")!
+        let task = Task {
+            try await client.clean(text: "A", baseURL: URL(string: "https://synthetic.invalid")!, model: "model", apiKey: "synthetic", systemPrompt: "SYSTEM", requestID: id)
+        }
+        await fulfillment(of: [first], timeout: 2)
+        ControlledNetworkProtocol.fail(authorization: "Bearer synthetic", error: URLError(.secureConnectionFailed))
+        await fulfillment(of: [sleeps], timeout: 2)
+        XCTAssertEqual(ControlledNetworkProtocol.requests.count, 1)
+        clock.advance(by: .milliseconds(499))
+        await Task.yield()
+        XCTAssertEqual(ControlledNetworkProtocol.requests.count, 1)
+        clock.advance(by: .milliseconds(1))
+        await fulfillment(of: [second], timeout: 2)
+        XCTAssertEqual(ControlledNetworkProtocol.requests.count, 2)
+        ControlledNetworkProtocol.fail(authorization: "Bearer synthetic", error: URLError(.secureConnectionFailed))
+        do {
+            _ = try await task.value
+            XCTFail("Repeated pre-send TLS failure must fail")
+        } catch {
+            XCTAssertEqual(error as? APIError, .secureConnectionFailed(requestCode: "A1B2C3D4"))
+        }
+        clock.advance(by: .seconds(5))
+        XCTAssertEqual(ControlledNetworkProtocol.requests.count, 2)
+        XCTAssertEqual(
+            events.values.filter { if case .retryingTLS = $0 { return true }; return false }.count,
+            1
+        )
         owner.close()
         await owner.drain()
     }
@@ -476,6 +622,62 @@ private final class ControlledNetworkProtocol: URLProtocol, @unchecked Sendable 
     static func fragment(authorization: String, bytes: Data) {
         guard let target = target(authorization) else { return }
         target.client?.urlProtocol(target, didLoad: bytes)
+    }
+    static func deliverResponseHeaders(authorization: String, statusCode: Int = 200) {
+        guard let target = target(authorization),
+              let task = target.task,
+              let dataTask = task as? URLSessionDataTask,
+              let delegate = task.delegate as? URLSessionDataDelegate,
+              let url = task.originalRequest?.url else {
+            XCTFail("Expected active data task delegate")
+            return
+        }
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: statusCode,
+            httpVersion: "HTTP/1.1",
+            headerFields: [:]
+        )!
+        delegate.urlSession?(
+            URLSession.shared,
+            dataTask: dataTask,
+            didReceive: response
+        ) { _ in }
+    }
+    static func sendBodyBytes(
+        authorization: String,
+        bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        guard let target = target(authorization),
+              let task = target.task,
+              let delegate = task.delegate else { return }
+        delegate.urlSession?(
+            URLSession.shared,
+            task: task,
+            didSendBodyData: bytesSent,
+            totalBytesSent: totalBytesSent,
+            totalBytesExpectedToSend: totalBytesExpectedToSend
+        )
+    }
+    static func redirect(authorization: String, to url: URL) {
+        guard let target = target(authorization),
+              let task = target.task,
+              let delegate = task.delegate,
+              let currentURL = task.originalRequest?.url else { return }
+        let response = HTTPURLResponse(
+            url: currentURL,
+            statusCode: 307,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Location": url.absoluteString]
+        )!
+        delegate.urlSession?(
+            URLSession.shared,
+            task: task,
+            willPerformHTTPRedirection: response,
+            newRequest: URLRequest(url: url)
+        ) { _ in }
     }
     static func fail(authorization: String, error: URLError) {
         guard let target = target(authorization) else { return }

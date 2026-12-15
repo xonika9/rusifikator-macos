@@ -465,6 +465,43 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(lock.withLock { requestCount }, 2)
     }
 
+    func testCancellationDuringTLSRetryPauseNeverRepeatsPost() async {
+        let lock = NSLock()
+        var requestCount = 0
+        URLProtocolStub.handler = { _ in
+            lock.withLock { requestCount += 1 }
+            throw URLError(.secureConnectionFailed)
+        }
+
+        let clock = ManualNetworkClock()
+        let sleeps = expectation(description: "Deadline and retry pause installed")
+        sleeps.expectedFulfillmentCount = 2
+        clock.onSleep = { sleeps.fulfill() }
+        let client = makeClient(clock: clock)
+        let requestID = fixedRequestID
+        let task = Task {
+            try await client.clean(
+                text: "TEXT",
+                baseURL: URL(string: "https://example.com")!,
+                model: "model",
+                apiKey: "key",
+                systemPrompt: "SYSTEM",
+                requestID: requestID
+            )
+        }
+        await fulfillment(of: [sleeps], timeout: 2)
+        XCTAssertEqual(lock.withLock { requestCount }, 1)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch {
+            XCTAssertEqual(error as? APIError, .cancelled)
+        }
+        clock.advance(by: .milliseconds(500))
+        XCTAssertEqual(lock.withLock { requestCount }, 1)
+    }
+
     func testSecureConnectionRetryIsIncludedInSafeDiagnostics() async throws {
         let lock = NSLock()
         var requestCount = 0
