@@ -81,6 +81,10 @@ final class UpdateViewModel {
             state = .idle
         case let .failed(message):
             state = .failed(message)
+        case .updateCycleFinished:
+            if state == .checking {
+                state = .idle
+            }
         }
     }
 }

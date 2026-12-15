@@ -79,12 +79,13 @@ private final class SparkleDelegateBridge: NSObject, SPUUpdaterDelegate,
         error: (any Error)?
     ) {
         guard let error = error as NSError? else {
+            report(.updateCycleFinished)
             return
         }
-        report(UpdateErrorMapping.report(forErrorCode: error.code))
+        report(UpdateErrorMapping.report(forError: error))
     }
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
-        report(UpdateErrorMapping.report(forErrorCode: (error as NSError).code))
+        report(UpdateErrorMapping.report(forError: error as NSError))
     }
 }

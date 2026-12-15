@@ -31,4 +31,5 @@ enum UpdateReport: Equatable, Sendable {
     case noUpdateFound
     case cancelledByUser
     case failed(message: String)
+    case updateCycleFinished
 }
