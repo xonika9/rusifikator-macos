@@ -415,23 +415,51 @@ struct OpenAICompatibleClient: Sendable {
     private static func normalizeContent(_ content: String) -> String {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let firstIndex = trimmed.indices.first,
+              let first = trimmed.first,
+              let last = trimmed.last,
               trimmed.index(after: firstIndex) < trimmed.endIndex
         else {
             return trimmed
         }
 
-        let pairs: [(Character, Character)] = [
-            ("\"", "\""),
-            ("“", "”")
-        ]
-        guard let first = trimmed.first,
-              let last = trimmed.last,
-              pairs.contains(where: { $0 == (first, last) })
-        else {
+        let stripped: String
+        if first == "\"", last == "\"" {
+            stripped = String(trimmed.dropFirst().dropLast())
+        } else if first == "“", last == "”" {
+            guard typographicQuotesWrapWholeString(trimmed) else {
+                return trimmed
+            }
+            stripped = String(trimmed.dropFirst().dropLast())
+        } else {
             return trimmed
         }
 
-        return String(trimmed.dropFirst().dropLast())
+        return stripped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? ""
+            : stripped
+    }
+
+    private static func typographicQuotesWrapWholeString(_ value: String) -> Bool {
+        var depth = 0
+        var index = value.startIndex
+        while index < value.endIndex {
+            switch value[index] {
+            case "“":
+                depth += 1
+            case "”":
+                depth -= 1
+                if depth < 0 {
+                    return false
+                }
+                if depth == 0 {
+                    return value.index(after: index) == value.endIndex
+                }
+            default:
+                break
+            }
+            index = value.index(after: index)
+        }
+        return false
     }
 }
 

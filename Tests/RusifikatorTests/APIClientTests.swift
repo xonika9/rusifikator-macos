@@ -205,6 +205,8 @@ final class APIClientTests: XCTestCase {
         let cases = [
             (#""Текст с "внутренними" кавычками""#, #"Текст с "внутренними" кавычками"#),
             ("“Текст с «внутренними» кавычками”", "Текст с «внутренними» кавычками"),
+            ("“А” и “Б”", "“А” и “Б”"),
+            ("“А “Б” В”", "А “Б” В"),
             (#"""Текст"""#, #""Текст""#),
             (#""Несовпадающие”"#, #""Несовпадающие”"#)
         ]
@@ -223,6 +225,47 @@ final class APIClientTests: XCTestCase {
 
             let result = try await performRequest()
             XCTAssertEqual(result, expected)
+        }
+    }
+
+    func testPreservesSeparateTypographicQuotesAndStripsOnlyWrappingPair() async throws {
+        let cases = [
+            ("“А” и “Б”", "“А” и “Б”"),
+            ("“А “Б” В”", "А “Б” В"),
+            ("“А”", "А")
+        ]
+
+        for (responseContent, expected) in cases {
+            for streamed in [false, true] {
+                let stub = try responseStub(content: responseContent, streamed: streamed)
+                URLProtocolStub.handler = { _ in stub }
+                let result = try await performRequest(partialPreviewEnabled: streamed)
+                XCTAssertEqual(
+                    result,
+                    expected,
+                    "streamed=\(streamed), content=\(responseContent)"
+                )
+            }
+        }
+    }
+
+    func testWhitespaceOnlyQuotedContentIsRejected() async throws {
+        let contents = [
+            "\" \n\t \"",
+            "“ \n\t ”",
+            "\"   \"",
+            "“\n”"
+        ]
+
+        for content in contents {
+            for streamed in [false, true] {
+                let stub = try responseStub(content: content, streamed: streamed)
+                URLProtocolStub.handler = { _ in stub }
+                await assertRequestThrows(
+                    .emptyResponse,
+                    partialPreviewEnabled: streamed
+                )
+            }
         }
     }
 
@@ -1424,20 +1467,52 @@ final class APIClientTests: XCTestCase {
         OpenAICompatibleClient(protocolClasses: [URLProtocolStub.self], clock: clock)
     }
 
-    private func performRequest() async throws -> String {
+    private func performRequest(partialPreviewEnabled: Bool = false) async throws -> String {
         try await makeClient().clean(
             text: "TEXT",
             baseURL: XCTUnwrap(URL(string: "https://example.com")),
             model: "model",
             apiKey: "key",
             systemPrompt: "SYSTEM",
-            requestID: fixedRequestID
+            requestID: fixedRequestID,
+            partialPreviewEnabled: partialPreviewEnabled
         )
+    }
+
+    private func responseStub(content: String, streamed: Bool) throws -> URLProtocolStub.Stub {
+        if streamed {
+            let contentEvent = try JSONSerialization.data(withJSONObject: [
+                "choices": [
+                    ["index": 0, "delta": ["content": content]]
+                ]
+            ])
+            let stopEvent = try JSONSerialization.data(withJSONObject: [
+                "choices": [
+                    ["index": 0, "delta": [String: String](), "finish_reason": "stop"]
+                ]
+            ])
+            let body = "data: \(String(decoding: contentEvent, as: UTF8.self))\n\n"
+                + "data: \(String(decoding: stopEvent, as: UTF8.self))\n\n"
+                + "data: [DONE]\n\n"
+            return .init(
+                headers: ["Content-Type": "text/event-stream"],
+                body: Data(body.utf8)
+            )
+        }
+        let data = try JSONSerialization.data(
+            withJSONObject: [
+                "choices": [
+                    ["message": ["content": content]]
+                ]
+            ]
+        )
+        return .init(body: data)
     }
 
     private func assertRequestThrows(
         _ expected: APIError,
         requestID: UUID? = nil,
+        partialPreviewEnabled: Bool = false,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
@@ -1448,7 +1523,8 @@ final class APIClientTests: XCTestCase {
                 model: "model",
                 apiKey: "key",
                 systemPrompt: "SYSTEM",
-                requestID: requestID ?? fixedRequestID
+                requestID: requestID ?? fixedRequestID,
+                partialPreviewEnabled: partialPreviewEnabled
             )
             XCTFail("Expected \(expected)", file: file, line: line)
         } catch {
