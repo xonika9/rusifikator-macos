@@ -11,11 +11,19 @@ final class InstanceLock {
 
     private let url: URL
     private let fileManager: FileManager
+    private let flockOperation: @Sendable (Int32, Int32) -> Int32
     private var descriptor: Int32 = -1
 
-    init(url: URL, fileManager: FileManager = .default) {
+    init(
+        url: URL,
+        fileManager: FileManager = .default,
+        flockOperation: @escaping @Sendable (Int32, Int32) -> Int32 = { descriptor, operation in
+            flock(descriptor, operation)
+        }
+    ) {
         self.url = url
         self.fileManager = fileManager
+        self.flockOperation = flockOperation
     }
 
     deinit {
@@ -37,18 +45,35 @@ final class InstanceLock {
             return true
         }
 
-        try fileManager.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
+        do {
+            try fileManager.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+        } catch {
+            throw Failure.unavailableLockFile
+        }
 
-        let opened = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        let opened = open(
+            url.path,
+            O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW,
+            0o600
+        )
         guard opened >= 0 else {
             throw Failure.unavailableLockFile
         }
 
-        if flock(opened, LOCK_EX | LOCK_NB) != 0 {
+        var locked: Int32
+        repeat {
+            locked = flockOperation(opened, LOCK_EX | LOCK_NB)
+        } while locked != 0 && errno == EINTR
+
+        if locked != 0 {
+            let error = errno
             close(opened)
+            guard error == EWOULDBLOCK else {
+                throw Failure.unavailableLockFile
+            }
             return false
         }
 
@@ -155,6 +180,9 @@ final class SingleInstanceGate {
         /// Another copy owns the session; this one has asked it to come
         /// forward and must exit before it creates any working components.
         case secondary
+        /// The lock could not be used at all; this copy must exit with an
+        /// error without touching the notification channel or another path.
+        case failed
     }
 
     /// A copy that loses the race may reach the notification bus before the
@@ -172,9 +200,21 @@ final class SingleInstanceGate {
     private let sleep: @Sendable (Duration) -> Void
 
     private(set) var claim: Claim?
+    private var pendingActivationRequest = false
 
     /// Called on the running copy when another copy asks it to come forward.
-    var onActivationRequest: (() -> Void)?
+    /// A request that arrives before a handler is attached is remembered and
+    /// delivered once, so a secondary copy starting during launch is not lost.
+    var onActivationRequest: (() -> Void)? {
+        didSet {
+            guard let handler = onActivationRequest,
+                  pendingActivationRequest else {
+                return
+            }
+            pendingActivationRequest = false
+            handler()
+        }
+    }
 
     convenience init(bundleIdentifier: String) {
         let name = InstanceIdentity.activationNotificationName(
@@ -214,7 +254,14 @@ final class SingleInstanceGate {
             return claim
         }
 
-        let acquired = (try? lock.acquire()) ?? false
+        let acquired: Bool
+        do {
+            acquired = try lock.acquire()
+        } catch {
+            claim = .failed
+            return .failed
+        }
+
         guard acquired else {
             requestActivationOfRunningInstance()
             claim = .secondary
@@ -223,11 +270,19 @@ final class SingleInstanceGate {
 
         channel.observeActivationRequests { [weak self] in
             MainActor.assumeIsolated {
-                self?.onActivationRequest?()
+                self?.handleActivationRequest()
             }
         }
         claim = .primary
         return .primary
+    }
+
+    private func handleActivationRequest() {
+        guard let onActivationRequest else {
+            pendingActivationRequest = true
+            return
+        }
+        onActivationRequest()
     }
 
     private func requestActivationOfRunningInstance() {

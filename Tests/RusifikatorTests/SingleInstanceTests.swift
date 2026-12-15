@@ -56,6 +56,89 @@ final class InstanceLockTests: XCTestCase {
         locks.forEach { $0.release() }
     }
 
+    func testFlockRetriesAfterInterruption() throws {
+        let interrupter = InterruptOnce()
+        let lock = InstanceLock(url: lockURL) { descriptor, operation in
+            if interrupter.interruptOnce() {
+                errno = EINTR
+                return -1
+            }
+            return flock(descriptor, operation)
+        }
+
+        XCTAssertTrue(try lock.acquire())
+        XCTAssertEqual(interrupter.interruptionCount, 1)
+        XCTAssertTrue(lock.isHeld)
+        lock.release()
+    }
+
+    func testFlockFailureIsReportedAsAnErrorRatherThanContention() throws {
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+        let lock = InstanceLock(url: lockURL) { _, _ in
+            errno = EIO
+            return -1
+        }
+
+        XCTAssertThrowsError(try lock.acquire()) { error in
+            XCTAssertEqual(
+                error as? InstanceLock.Failure,
+                .unavailableLockFile
+            )
+        }
+        XCTAssertFalse(lock.isHeld)
+    }
+
+    func testSymlinkLockPathIsRejectedWithoutTouchingTarget() throws {
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+        let target = directory.appendingPathComponent("target")
+        try FileManager.default.createSymbolicLink(
+            at: lockURL,
+            withDestinationURL: target
+        )
+        let lock = InstanceLock(url: lockURL)
+
+        XCTAssertThrowsError(try lock.acquire()) { error in
+            XCTAssertEqual(
+                error as? InstanceLock.Failure,
+                .unavailableLockFile
+            )
+        }
+        XCTAssertFalse(lock.isHeld)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+        XCTAssertEqual(
+            try FileManager.default.destinationOfSymbolicLink(
+                atPath: lockURL.path
+            ),
+            target.path
+        )
+    }
+
+    func testFileInPlaceOfLockDirectoryIsRejected() throws {
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+        let blocker = directory.appendingPathComponent("blocker")
+        try Data("not a directory".utf8).write(to: blocker)
+        let lock = InstanceLock(
+            url: blocker.appendingPathComponent("instance.lock")
+        )
+
+        XCTAssertThrowsError(try lock.acquire()) { error in
+            XCTAssertEqual(
+                error as? InstanceLock.Failure,
+                .unavailableLockFile
+            )
+        }
+        XCTAssertFalse(lock.isHeld)
+    }
+
     func testAbnormalTerminationLeavesNoStaleClaim() throws {
         var crashed: InstanceLock? = InstanceLock(url: lockURL)
         XCTAssertTrue(try XCTUnwrap(crashed).acquire())
@@ -153,6 +236,27 @@ final class InstanceLockTests: XCTestCase {
     }
 }
 
+private final class InterruptOnce: @unchecked Sendable {
+    private let mutex = NSLock()
+    private var interruptions = 0
+
+    var interruptionCount: Int {
+        mutex.lock()
+        defer { mutex.unlock() }
+        return interruptions
+    }
+
+    func interruptOnce() -> Bool {
+        mutex.lock()
+        defer { mutex.unlock() }
+        guard interruptions == 0 else {
+            return false
+        }
+        interruptions = 1
+        return true
+    }
+}
+
 private final class Results: @unchecked Sendable {
     private let mutex = NSLock()
     private var successes = 0
@@ -236,17 +340,68 @@ final class SingleInstanceGateTests: XCTestCase {
         XCTAssertEqual(primary.claimSession(), .primary)
 
         let secondaryChannel = ActivationChannelSpy()
-        let secondary = makeGate(channel: secondaryChannel)
+        let sleeps = SleepRecorder()
+        let secondary = makeGate(channel: secondaryChannel) { sleeps.record($0) }
 
         XCTAssertEqual(secondary.claimSession(), .secondary)
         XCTAssertEqual(
             secondaryChannel.postedRequests,
             SingleInstanceGate.activationAttempts
         )
+        XCTAssertEqual(
+            sleeps.durations,
+            Array(
+                repeating: SingleInstanceGate.activationRetryDelay,
+                count: SingleInstanceGate.activationAttempts - 1
+            )
+        )
         XCTAssertFalse(
             secondaryChannel.isObserving,
             "A copy that is about to exit must not register observers"
         )
+    }
+
+    func testLockFailureDoesNotNotifyOrFallBack() throws {
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+        let blocker = directory.appendingPathComponent("blocker")
+        try Data("not a directory".utf8).write(to: blocker)
+        let channel = ActivationChannelSpy()
+        let gate = SingleInstanceGate(
+            lock: InstanceLock(
+                url: blocker.appendingPathComponent("instance.lock")
+            ),
+            channel: channel,
+            sleep: { _ in }
+        )
+
+        XCTAssertEqual(gate.claimSession(), .failed)
+        XCTAssertEqual(channel.postedRequests, 0)
+        XCTAssertFalse(channel.isObserving)
+        XCTAssertEqual(gate.claimSession(), .failed)
+        XCTAssertEqual(channel.postedRequests, 0)
+    }
+
+    func testEarlyActivationRequestsCoalesceIntoOneDelivery() {
+        let channel = ActivationChannelSpy()
+        let gate = makeGate(channel: channel)
+        XCTAssertEqual(gate.claimSession(), .primary)
+
+        for _ in 0..<4 {
+            channel.deliverActivationRequest()
+        }
+
+        var activations = 0
+        gate.onActivationRequest = { activations += 1 }
+        XCTAssertEqual(activations, 1)
+
+        gate.onActivationRequest = { activations += 1 }
+        XCTAssertEqual(activations, 1, "Re-attaching must not replay a delivery")
+
+        channel.deliverActivationRequest()
+        XCTAssertEqual(activations, 2)
     }
 
     func testClaimIsStableWhenAskedAgain() {
@@ -258,14 +413,34 @@ final class SingleInstanceGateTests: XCTestCase {
         XCTAssertTrue(channel.observerCount == 1)
     }
 
-    private func makeGate(channel: ActivationChannelSpy) -> SingleInstanceGate {
+    private func makeGate(
+        channel: ActivationChannelSpy,
+        sleep: @escaping @Sendable (Duration) -> Void = { _ in }
+    ) -> SingleInstanceGate {
         SingleInstanceGate(
             lock: InstanceLock(
                 url: directory.appendingPathComponent("instance.lock")
             ),
             channel: channel,
-            sleep: { _ in }
+            sleep: sleep
         )
+    }
+}
+
+private final class SleepRecorder: @unchecked Sendable {
+    private let mutex = NSLock()
+    private var recorded: [Duration] = []
+
+    func record(_ duration: Duration) {
+        mutex.lock()
+        recorded.append(duration)
+        mutex.unlock()
+    }
+
+    var durations: [Duration] {
+        mutex.lock()
+        defer { mutex.unlock() }
+        return recorded
     }
 }
 
