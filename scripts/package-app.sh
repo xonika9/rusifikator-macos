@@ -80,6 +80,7 @@ install -m 644 \
 plutil -lint "$staging_app/Contents/Info.plist"
 codesign --force --deep --sign - --timestamp=none "$staging_app"
 codesign --verify --deep --strict --verbose=2 "$staging_app"
+RUSIFIKATOR_SMOKE_STATIC_ONLY=1 "$repo_root/scripts/smoke-test-app.sh" "$staging_app"
 
 install -d "$repo_root/dist"
 rm -rf "$app_path"

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise release guards in disposable repositories, without Keychain or builds."""
 
+import base64
 import hashlib
 import os
 from pathlib import Path
@@ -15,6 +16,22 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 
 
 class ReleaseScriptTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        binaries = tempfile.TemporaryDirectory(prefix="rusifikator-stub-binaries-")
+        cls.addClassCleanup(binaries.cleanup)
+        cls.stub_binaries = {}
+        source = b"int main(void) { return 0; }\n"
+        for name, architecture in (
+            ("arm64", "arm64"), ("x86_64", "x86_64"),
+        ):
+            binary = Path(binaries.name) / name
+            subprocess.run(
+                ["clang", "-arch", architecture, "-x", "c", "-", "-o", str(binary)],
+                input=source, check=True, capture_output=True, timeout=30,
+            )
+            cls.stub_binaries[architecture] = binary
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="rusifikator-release-tests-")
         self.addCleanup(temporary.cleanup)
@@ -22,7 +39,8 @@ class ReleaseScriptTests(unittest.TestCase):
         self.scripts = self.root / "scripts"
         self.scripts.mkdir()
         for name in (
-            "release-metadata.sh", "release-checks.sh", "verify-release-artifacts.sh"
+            "release-metadata.sh", "release-checks.sh", "verify-release-artifacts.sh",
+            "smoke-test-app.sh", "package-app.sh",
         ):
             shutil.copy2(REPOSITORY / "scripts" / name, self.scripts / name)
         # release-checks.sh runs this script; fixtures stub it to avoid recursion.
@@ -35,7 +53,10 @@ class ReleaseScriptTests(unittest.TestCase):
             "CFBundleShortVersionString": "26.11.22.1",
             "CFBundleVersion": "26.11.22.1",
             "SUFeedURL": "https://example.invalid/appcast.xml",
-            "SUPublicEDKey": "fixture-public-key",
+            "SUPublicEDKey": base64.b64encode(bytes(32)).decode(),
+            "SUEnableAutomaticChecks": True,
+            "SUAutomaticallyUpdate": False,
+            "SUScheduledCheckInterval": 86400,
         }))
         self.tools = self.root / ".build/artifacts/sparkle/Sparkle/bin"
         self.tools.mkdir(parents=True)
@@ -53,6 +74,73 @@ class ReleaseScriptTests(unittest.TestCase):
             ["/bin/zsh", str(self.scripts / name), *map(str, arguments)],
             cwd=self.root, env=env, text=True, capture_output=True, timeout=20,
         )
+
+    def sign(self, app):
+        result = subprocess.run(
+            ["codesign", "--force", "--deep", "--sign", "-", "--timestamp=none", str(app)],
+            text=True, capture_output=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def new_bundle(self, name="Rusifikator"):
+        package_swift = self.root / "Package.swift"
+        if not package_swift.exists():
+            shutil.copy2(REPOSITORY / "Package.swift", package_swift)
+        expected_prompt = self.root / "Tests/Fixtures/ExpectedSystemPrompt.txt"
+        if not expected_prompt.exists():
+            expected_prompt.parent.mkdir(parents=True)
+            expected_prompt.write_text("fixture system prompt\n")
+        app = self.root / "bundles" / f"{name}.app"
+        app.parent.mkdir(parents=True, exist_ok=True)
+        values = plistlib.loads(
+            (self.root / "Sources/Rusifikator/Resources/Rusifikator-Info.plist").read_bytes()
+        )
+        values.update({
+            "CFBundleIdentifier": "dev.gotacat.Rusifikator",
+            "CFBundleDisplayName": "Русификатор",
+            "CFBundleExecutable": "Rusifikator",
+            "CFBundleIconFile": "Rusifikator.icns",
+            "LSUIElement": True,
+            "LSMinimumSystemVersion": "26.0",
+        })
+        contents = app / "Contents"
+        framework = contents / "Frameworks/Sparkle.framework"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / "Resources").mkdir()
+        (framework / "Versions/B/Resources").mkdir(parents=True)
+        shutil.copyfile(self.stub_binaries["arm64"], contents / "MacOS/Rusifikator")
+        (contents / "MacOS/Rusifikator").chmod(0o755)
+        nested = framework / "Versions/B/Sparkle"
+        shutil.copyfile(self.stub_binaries["arm64"], nested)
+        nested.chmod(0o755)
+        (contents / "Info.plist").write_bytes(plistlib.dumps(values))
+        (contents / "Resources/SystemPrompt.txt").write_text("fixture system prompt\n")
+        (contents / "Resources/Rusifikator.icns").write_bytes(b"fixture icon\n")
+        (framework / "Versions/Current").symlink_to("B")
+        (framework / "Sparkle").symlink_to("Versions/Current/Sparkle")
+        (framework / "Resources").symlink_to("Versions/Current/Resources")
+        (framework / "Versions/B/Resources/Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": "fixture.Sparkle",
+            "CFBundleExecutable": "Sparkle",
+            "CFBundlePackageType": "FMWK",
+            "CFBundleShortVersionString": "1.0",
+            "CFBundleVersion": "1",
+        }))
+        self.sign(app)
+        return app
+
+    def run_static_smoke(self, app):
+        return self.run_script(
+            "smoke-test-app.sh", app,
+            env=dict(os.environ, RUSIFIKATOR_SMOKE_STATIC_ONLY="1"),
+        )
+
+    def update_info(self, app, **changes):
+        info = app / "Contents/Info.plist"
+        values = plistlib.loads(info.read_bytes())
+        values.update(changes)
+        info.write_bytes(plistlib.dumps(values))
+        self.sign(app)
 
     def make_artifacts(self, directory, signature="fixture-signature"):
         directory.mkdir(parents=True)
@@ -311,6 +399,123 @@ class ReleaseScriptTests(unittest.TestCase):
         result = self.run_script("verify-release-artifacts.sh")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Release notes", result.stderr)
+
+    def test_bundle_static_checks_accept_valid_fixture(self):
+        app = self.new_bundle()
+        result = self.run_static_smoke(app)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Static checks passed", result.stdout)
+
+    def test_bundle_rejects_missing_package_resource(self):
+        app = self.new_bundle("missing-resource")
+        (app / "Contents/Resources/SystemPrompt.txt").unlink()
+        self.sign(app)
+        result = self.run_static_smoke(app)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Package.swift", result.stderr)
+        self.assertIn("missing SystemPrompt.txt", result.stderr)
+
+    def test_bundle_rejects_private_files_and_sparkle_headers(self):
+        private_paths = (
+            "Contents/Frameworks/Sparkle.framework/Versions/B/Resources/.claude/skills/release/SKILL.md",
+            "Contents/Frameworks/Sparkle.framework/Versions/B/Resources/.agents/skills/release/SKILL.md",
+        )
+        for index, relative in enumerate(private_paths):
+            with self.subTest(private=relative):
+                app = self.new_bundle(f"private-{index}")
+                injected = app / relative
+                injected.parent.mkdir(parents=True)
+                injected.write_text("private\n")
+                self.sign(app)
+                result = self.run_static_smoke(app)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("private file", result.stderr)
+                self.assertIn(".claude" if ".claude" in relative else ".agents", result.stderr)
+        with self.subTest(header=True):
+            app = self.new_bundle("header")
+            header = app / "Contents/Frameworks/Sparkle.framework/Versions/B/Headers/Sparkle.h"
+            header.parent.mkdir(parents=True)
+            header.write_text("// fixture header\n")
+            self.sign(app)
+            result = self.run_static_smoke(app)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Sparkle header", result.stderr)
+            self.assertIn("Headers", result.stderr)
+
+    def test_bundle_rejects_non_arm64_binaries(self):
+        for name, relative in (
+            ("main", "Contents/MacOS/Rusifikator"),
+            ("nested", "Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"),
+        ):
+            with self.subTest(binary=name):
+                app = self.new_bundle(f"architecture-{name}")
+                binary = app / relative
+                shutil.copyfile(self.stub_binaries["x86_64"], binary)
+                binary.chmod(0o755)
+                self.sign(app)
+                result = self.run_static_smoke(app)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("arm64", result.stderr)
+                self.assertIn("x86_64", result.stderr)
+
+    def test_bundle_rejects_broken_or_unsafe_symlinks(self):
+        outside = self.root / "outside-target"
+        outside.write_text("outside\n")
+        for name, target, message in (
+            ("broken", "Missing", "broken"),
+            ("absolute", "/tmp", "relative"),
+            ("escaping", "../../../../../outside-target", "escapes"),
+        ):
+            with self.subTest(symlink=name):
+                app = self.new_bundle(f"symlink-{name}")
+                link = app / "Contents/Frameworks/Sparkle.framework/Resources"
+                link.unlink()
+                link.symlink_to(target)
+                result = self.run_static_smoke(app)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("symlink", result.stderr)
+                self.assertIn(message, result.stderr)
+
+    def test_bundle_rejects_invalid_signature(self):
+        app = self.new_bundle("bad-signature")
+        icon = app / "Contents/Resources/Rusifikator.icns"
+        icon.write_bytes(icon.read_bytes() + b"tampered")
+        result = self.run_static_smoke(app)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("Static checks passed", result.stdout)
+
+    def test_bundle_rejects_mutated_sparkle_fields(self):
+        cases = (
+            ("feed-insecure", {"SUFeedURL": "http://insecure.invalid/appcast.xml"},
+             ("SUFeedURL", "HTTPS")),
+            ("feed-mismatch", {"SUFeedURL": "https://other.invalid/appcast.xml"},
+             ("SUFeedURL", "does not match")),
+            ("key-short", {"SUPublicEDKey": "fixture-public-key"},
+             ("SUPublicEDKey", "32-byte", "base64")),
+            ("key-invalid-base64", {"SUPublicEDKey": "!" * 43 + "="},
+             ("SUPublicEDKey", "32-byte")),
+            ("key-wrong-length", {"SUPublicEDKey": base64.b64encode(bytes(31)).decode()},
+             ("SUPublicEDKey", "32-byte")),
+            ("key-mismatch", {"SUPublicEDKey": base64.b64encode(b"\x01" * 32).decode()},
+             ("SUPublicEDKey", "does not match")),
+            ("automatic-checks", {"SUEnableAutomaticChecks": False},
+             ("SUEnableAutomaticChecks", "true")),
+            ("automatic-update", {"SUAutomaticallyUpdate": True},
+             ("SUAutomaticallyUpdate", "false")),
+            ("check-interval", {"SUScheduledCheckInterval": 60},
+             ("SUScheduledCheckInterval", "does not match")),
+            ("check-interval-zero", {"SUScheduledCheckInterval": 0},
+             ("SUScheduledCheckInterval", "positive integer")),
+        )
+        for name, changes, messages in cases:
+            with self.subTest(field=name):
+                app = self.new_bundle(f"sparkle-{name}")
+                self.update_info(app, **changes)
+                result = self.run_static_smoke(app)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Static checks passed", result.stdout)
+                for message in messages:
+                    self.assertIn(message, result.stderr)
 
 
 if __name__ == "__main__":
