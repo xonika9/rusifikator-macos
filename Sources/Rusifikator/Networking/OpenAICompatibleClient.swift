@@ -160,10 +160,13 @@ struct OpenAICompatibleClient: Sendable {
                 } catch {
                     throw partialPreviewEnabled ? APIError.invalidStreamingResponse : APIError.invalidResponse
                 }
-                guard let value = response.choices.first?.message.content else {
+                guard let choice = response.choices.first else {
                     throw APIError.emptyResponse
                 }
-                content = value
+                if let reason = choice.finishReason, reason != "stop" {
+                    throw partialPreviewEnabled ? APIError.invalidStreamingResponse : APIError.invalidResponse
+                }
+                content = choice.message.content
             }
 
             let normalized = Self.normalizeContent(content)

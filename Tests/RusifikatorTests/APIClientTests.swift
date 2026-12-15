@@ -345,7 +345,7 @@ final class APIClientTests: XCTestCase {
     func testRejectsAPIKeysWithInternalControlCharactersBeforeAnyRequest() async {
         let lock = NSLock()
         var requestCount = 0
-        let messages = LockedDiagnostics()
+        let messages = LockedMessages()
         URLProtocolStub.handler = { _ in
             lock.withLock { requestCount += 1 }
             return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
@@ -412,6 +412,100 @@ final class APIClientTests: XCTestCase {
         )
 
         XCTAssertEqual(result, "Готово")
+    }
+
+    func testJSONCompletionRejectsIncompleteFinishReasonsWithoutRetryOrProviderText() async {
+        let cases = [
+            ("length", #"{"choices":[{"finish_reason":"length","message":{"content":"TRUNCATED RESULT"}}]}"#),
+            ("content_filter", #"{"choices":[{"finish_reason":"content_filter","message":{"content":"FILTERED RESULT"}}]}"#),
+            ("max_tokens", #"{"choices":[{"finish_reason":"max_tokens","message":{"content":"INCOMPLETE RESULT"}}]}"#)
+        ]
+        for partialPreviewEnabled in [false, true] {
+            let expected = partialPreviewEnabled ? APIError.invalidStreamingResponse : APIError.invalidResponse
+            for (reason, body) in cases {
+                let lock = NSLock()
+                var count = 0
+                URLProtocolStub.handler = { _ in
+                    lock.withLock { count += 1 }
+                    return .json(body)
+                }
+                do {
+                    _ = try await makeClient().clean(
+                        text: "SOURCE",
+                        baseURL: XCTUnwrap(URL(string: "https://example.com")),
+                        model: "model",
+                        apiKey: "key",
+                        partialPreviewEnabled: partialPreviewEnabled
+                    )
+                    XCTFail("Incomplete finish_reason \(reason) accepted")
+                } catch {
+                    XCTAssertEqual(error as? APIError, expected)
+                    XCTAssertEqual(error.localizedDescription, expected.localizedDescription)
+                    XCTAssertFalse(error.localizedDescription.contains(reason))
+                    XCTAssertFalse(error.localizedDescription.contains("RESULT"))
+                }
+                XCTAssertEqual(lock.withLock { count }, 1)
+            }
+        }
+    }
+
+    func testJSONCompletionRejectsNullContentWithoutRetryOrProviderText() async {
+        let bodies = [
+            #"{"choices":[{"finish_reason":"stop","message":{"content":null}}]}"#,
+            #"{"choices":[{"message":{"content":null}}]}"#
+        ]
+        for partialPreviewEnabled in [false, true] {
+            let expected = partialPreviewEnabled ? APIError.invalidStreamingResponse : APIError.invalidResponse
+            for body in bodies {
+                let lock = NSLock()
+                var count = 0
+                URLProtocolStub.handler = { _ in
+                    lock.withLock { count += 1 }
+                    return .json(body)
+                }
+                do {
+                    _ = try await makeClient().clean(
+                        text: "SOURCE",
+                        baseURL: XCTUnwrap(URL(string: "https://example.com")),
+                        model: "model",
+                        apiKey: "key",
+                        partialPreviewEnabled: partialPreviewEnabled
+                    )
+                    XCTFail("Null content accepted")
+                } catch {
+                    XCTAssertEqual(error as? APIError, expected)
+                    XCTAssertEqual(error.localizedDescription, expected.localizedDescription)
+                }
+                XCTAssertEqual(lock.withLock { count }, 1)
+            }
+        }
+    }
+
+    func testJSONCompletionAcceptsStopMissingAndNullFinishReasons() async throws {
+        let bodies = [
+            #"{"choices":[{"finish_reason":"stop","message":{"content":"Готово"}}]}"#,
+            #"{"choices":[{"message":{"content":"Готово"}}]}"#,
+            #"{"choices":[{"finish_reason":null,"message":{"content":"Готово"}}]}"#
+        ]
+        for partialPreviewEnabled in [false, true] {
+            for body in bodies {
+                let lock = NSLock()
+                var count = 0
+                URLProtocolStub.handler = { _ in
+                    lock.withLock { count += 1 }
+                    return .json(body)
+                }
+                let result = try await makeClient().clean(
+                    text: "SOURCE",
+                    baseURL: XCTUnwrap(URL(string: "https://example.com")),
+                    model: "model",
+                    apiKey: "key",
+                    partialPreviewEnabled: partialPreviewEnabled
+                )
+                XCTAssertEqual(result, "Готово")
+                XCTAssertEqual(lock.withLock { count }, 1)
+            }
+        }
     }
 
     func testTransportFailuresAreCategorized() async {
@@ -1098,7 +1192,7 @@ final class APIClientTests: XCTestCase {
             for (name, attack) in attacks {
                 let lock = NSLock()
                 var requestedURLs: [URL] = []
-                let previews = LockedDiagnostics()
+                let previews = LockedMessages()
                 URLProtocolStub.handler = { request in
                     let url = try XCTUnwrap(request.url)
                     lock.withLock {
@@ -1314,7 +1408,7 @@ final class APIClientTests: XCTestCase {
 
 
     func testStreamedAttemptPublishesRawTextAndNormalizesOnlyConfirmedFinal() async throws {
-        let previews = LockedDiagnostics()
+        let previews = LockedMessages()
         let calls = NSLock()
         var count = 0
         let body = #"data: {"choices":[{"index":0,"delta":{"content":"  \"Привет 👋\n"}}]}"# + "\n\n"
@@ -1332,7 +1426,7 @@ final class APIClientTests: XCTestCase {
     }
 
     func testStreamingModeAcceptsSameAttemptJSONWithoutPreviewOrSecondPOST() async throws {
-        let previews = LockedDiagnostics()
+        let previews = LockedMessages()
         let lock = NSLock()
         var count = 0
         URLProtocolStub.handler = { _ in
@@ -1389,7 +1483,7 @@ final class APIClientTests: XCTestCase {
 
     func testConfirmedMarkersStillRequireSuccessfulTransportAndTLSAfterBytesNeverRetries() async {
         for code in [URLError.Code.secureConnectionFailed, .networkConnectionLost] {
-            let previews = LockedDiagnostics()
+            let previews = LockedMessages()
             let fragmentReceived = DispatchSemaphore(value: 0)
             let lock = NSLock()
             var count = 0
@@ -1537,7 +1631,7 @@ final class APIClientTests: XCTestCase {
     }
 }
 
-private final class URLProtocolStub: URLProtocol, @unchecked Sendable {
+final class URLProtocolStub: URLProtocol, @unchecked Sendable {
     struct Stub {
         let statusCode: Int
         let headers: [String: String]
@@ -1679,6 +1773,21 @@ private func requestBody(_ request: URLRequest) throws -> Data {
         body.append(bytes, count: count)
     }
     return body
+}
+
+private final class LockedMessages: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+
+    var values: [String] {
+        lock.withLock { storage }
+    }
+
+    func append(_ message: String) {
+        lock.withLock {
+            storage.append(message)
+        }
+    }
 }
 
 private final class LockedDiagnostics: @unchecked Sendable {

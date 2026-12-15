@@ -21,6 +21,12 @@ struct ChatCompletionResponse: Codable, Sendable {
 
     struct Choice: Codable, Sendable {
         let message: Message
+        let finishReason: String?
+
+        enum CodingKeys: String, CodingKey {
+            case message
+            case finishReason = "finish_reason"
+        }
     }
 
     struct Message: Codable, Sendable {

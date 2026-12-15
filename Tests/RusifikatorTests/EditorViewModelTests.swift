@@ -159,6 +159,57 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertFalse(model.errorMessage?.contains("must-not-leak") ?? true)
     }
 
+    func testIncompleteJSONResponseNeverCopiesRecordsHistoryOrRetries() async {
+        defer { URLProtocolStub.reset() }
+        let cases = [
+            ("length", #"{"choices":[{"finish_reason":"length","message":{"content":"TRUNCATED RESULT"}}]}"#),
+            ("content_filter", #"{"choices":[{"finish_reason":"content_filter","message":{"content":"FILTERED RESULT"}}]}"#),
+            ("max_tokens", #"{"choices":[{"finish_reason":"max_tokens","message":{"content":"INCOMPLETE RESULT"}}]}"#),
+            ("null-content", #"{"choices":[{"finish_reason":"stop","message":{"content":null}}]}"#)
+        ]
+        for partialPreviewEnabled in [false, true] {
+            let expectedError = partialPreviewEnabled ? APIError.invalidStreamingResponse : APIError.invalidResponse
+            for (label, body) in cases {
+                URLProtocolStub.reset()
+                let counter = LockedRequestCounter()
+                URLProtocolStub.handler = { @Sendable _ in
+                    counter.increment()
+                    return .json(body)
+                }
+                let clipboard = ClipboardSpy()
+                let history = HistoryRecorderSpy()
+                let client = OpenAICompatibleClient(protocolClasses: [URLProtocolStub.self])
+                let model = EditorViewModel(
+                    apiClient: OpenAIEditorAPIClient(client: client),
+                    credentials: ImmediateEditorCredentials(key: "key"),
+                    clipboard: clipboard,
+                    history: history
+                )
+                model.source = "Исходник"
+                model.submit(
+                    baseURL: baseURL,
+                    model: "model",
+                    partialPreviewEnabled: partialPreviewEnabled
+                )
+
+                let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+                while model.state != .error && ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(1))
+                }
+                XCTAssertEqual(model.state, .error, label)
+                XCTAssertNil(model.result, label)
+                XCTAssertFalse(model.canCopy, label)
+                model.copyResult()
+                XCTAssertTrue(clipboard.copiedValues.isEmpty, label)
+                XCTAssertTrue(history.entries.isEmpty, label)
+                XCTAssertEqual(counter.count, 1, label)
+                XCTAssertEqual(model.errorMessage, expectedError.localizedDescription, label)
+                XCTAssertFalse(model.errorMessage?.contains(label) ?? true, label)
+                XCTAssertFalse(model.errorMessage?.contains("RESULT") ?? true, label)
+            }
+        }
+    }
+
     func testEditingAfterSuccessRemovesStaleResult() async {
         let client = ControlledEditorAPIClient()
         let model = makeModel(client: client)
@@ -827,6 +878,19 @@ private final class TestClock: @unchecked Sendable {
 private struct SecretLocalizedError: LocalizedError {
     var errorDescription: String? {
         "must-not-leak"
+    }
+}
+
+private final class LockedRequestCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    func increment() {
+        lock.withLock { value += 1 }
+    }
+
+    var count: Int {
+        lock.withLock { value }
     }
 }
 
