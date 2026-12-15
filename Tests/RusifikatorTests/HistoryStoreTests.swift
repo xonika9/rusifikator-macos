@@ -514,6 +514,40 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(persistedSources, ["Исходник"])
     }
 
+    func testRetryAvailabilityIsDisabledWhilePersistenceIsBusy() async {
+        let persistence = ControlledHistoryPersistence()
+        await persistence.failPersistCalls([1, 2])
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+
+        store.record(source: "Первый", result: "Результат")
+        await store.flushPendingPersistence()
+        XCTAssertNotNil(store.persistenceErrorMessage)
+        XCTAssertTrue(store.canRetryPersistence)
+
+        await persistence.blockPersistCalls([2])
+        store.record(source: "Второй", result: "Результат")
+        await persistence.waitForPersistCallCount(2)
+
+        XCTAssertFalse(store.canRetryPersistence)
+        store.retryPersistence()
+        store.retryPersistence()
+        let callCountWhileBusy = await persistence.persistCallCount()
+        XCTAssertEqual(callCountWhileBusy, 2)
+
+        await persistence.releasePersistCall(2)
+        await store.flushPendingPersistence()
+        XCTAssertTrue(store.canRetryPersistence)
+
+        store.retryPersistence()
+        await store.flushPendingPersistence()
+
+        XCTAssertFalse(store.canRetryPersistence)
+        XCTAssertNil(store.persistenceErrorMessage)
+        let finalCallCount = await persistence.persistCallCount()
+        XCTAssertEqual(finalCallCount, 3)
+    }
+
     func testFlushWaitsWhileClearOwesCorrectivePersistence() async throws {
         let oldEntry = HistoryEntry(
             source: "Старый исходник",

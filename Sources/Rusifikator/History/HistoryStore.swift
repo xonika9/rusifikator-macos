@@ -81,16 +81,12 @@ final class HistoryStore: HistoryRecording {
     @ObservationIgnored
     private var persistenceGeneration = 0
 
-    @ObservationIgnored
     private var pendingPersistenceTask: Task<PersistenceOutcome, Never>?
 
-    @ObservationIgnored
     private var retryIntent: RetryIntent?
 
-    @ObservationIgnored
     private var activeClearOperation: TrackedOperation?
 
-    @ObservationIgnored
     private var activeRetryOperation: TrackedOperation?
 
     @ObservationIgnored
@@ -230,13 +226,16 @@ final class HistoryStore: HistoryRecording {
         await initialLoadTask?.value
     }
 
+    var canRetryPersistence: Bool {
+        !isLoading
+            && retryIntent != nil
+            && (pendingPersistenceTask == nil || hasPendingClearRetry)
+            && activeClearOperation == nil
+            && activeRetryOperation == nil
+    }
+
     func retryPersistence() {
-        guard !isLoading,
-              let retryIntent,
-              pendingPersistenceTask == nil || hasPendingClearRetry,
-              activeClearOperation == nil,
-              activeRetryOperation == nil
-        else {
+        guard canRetryPersistence, let retryIntent else {
             return
         }
         isRetryingPersistence = true

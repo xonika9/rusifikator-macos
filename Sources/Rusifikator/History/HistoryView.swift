@@ -160,6 +160,7 @@ struct HistoryView: View {
             Button("Повторить сохранение") {
                 history.retryPersistence()
             }
+            .disabled(!history.canRetryPersistence)
             Button("ОК", role: .cancel) {}
         } message: {
             Text("Изменения не удалось полностью сохранить. Записи в этом окне не потеряны.")
@@ -186,7 +187,7 @@ struct HistoryView: View {
             .font(.system(size: 10, weight: .medium))
             .buttonStyle(.plain)
             .foregroundStyle(AppTheme.accent)
-            .disabled(history.isRetryingPersistence)
+            .disabled(!history.canRetryPersistence)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)

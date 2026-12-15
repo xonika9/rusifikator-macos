@@ -361,7 +361,7 @@ struct EditorView: View {
                 .font(.system(size: 10, weight: .medium))
                 .buttonStyle(.plain)
                 .foregroundStyle(AppTheme.accent)
-                .disabled(history.isRetryingPersistence)
+                .disabled(!history.canRetryPersistence)
             }
             .frame(height: 28)
             .accessibilityElement(children: .contain)
