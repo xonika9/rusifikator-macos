@@ -58,7 +58,7 @@ final class EditorViewModelTests: XCTestCase {
             systemPrompt: "second-system"
         )
 
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         let calls = await client.recordedCalls()
 
         XCTAssertEqual(model.state, .loading)
@@ -74,7 +74,7 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertEqual(calls[0].systemPrompt, "first-system")
 
         await client.succeed(call: 0, with: "Готово")
-        await waitForState(.success, model: model)
+        guard await waitForState(.success, model: model) else { return }
     }
 
     func testSuccessPublishesOnlyCurrentResult() async {
@@ -89,9 +89,9 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         await client.succeed(call: 0, with: "Готовый текст")
-        await waitForState(.success, model: model)
+        guard await waitForState(.success, model: model) else { return }
 
         XCTAssertEqual(model.source, "Исходник")
         XCTAssertEqual(model.result, "Готовый текст")
@@ -117,9 +117,9 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         await client.fail(call: 0, with: APIError.rateLimited)
-        await waitForState(.error, model: model)
+        guard await waitForState(.error, model: model) else { return }
 
         XCTAssertEqual(model.source, "Исходник")
         XCTAssertEqual(
@@ -148,9 +148,9 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         await client.fail(call: 0, with: SecretLocalizedError())
-        await waitForState(.error, model: model)
+        guard await waitForState(.error, model: model) else { return }
 
         XCTAssertEqual(
             model.errorMessage,
@@ -170,9 +170,9 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         await client.succeed(call: 0, with: "Результат")
-        await waitForState(.success, model: model)
+        guard await waitForState(.success, model: model) else { return }
 
         model.source = "Новый исходник"
 
@@ -194,7 +194,7 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         model.cancel()
 
         XCTAssertEqual(model.state, .cancelled)
@@ -204,7 +204,7 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertTrue(model.canSubmit)
 
         await client.succeed(call: 0, with: "Запоздалый ответ")
-        await Task.yield()
+        await settleTasks()
 
         XCTAssertEqual(model.state, .cancelled)
         XCTAssertNil(model.result)
@@ -222,7 +222,7 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         model.clear()
 
         XCTAssertEqual(model.state, .empty)
@@ -232,7 +232,7 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertFalse(model.copiedConfirmationVisible)
 
         await client.succeed(call: 0, with: "Запоздалый результат")
-        await Task.yield()
+        await settleTasks()
 
         XCTAssertEqual(model.state, .empty)
         XCTAssertEqual(model.source, "")
@@ -251,12 +251,12 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key-a"),
             systemPrompt: "system-a"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         await client.fail(
             call: 0,
             with: APIError.transport(requestCode: "A1B2C3D4")
         )
-        await waitForState(.error, model: model)
+        guard await waitForState(.error, model: model) else { return }
 
         model.source = "Вторая версия"
         model.submit(
@@ -265,9 +265,9 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key-b"),
             systemPrompt: "system-b"
         )
-        await waitForCallCount(2, client: client)
+        guard await waitForCallCount(2, client: client) else { return }
         await client.succeed(call: 1, with: "Второй результат")
-        await waitForState(.success, model: model)
+        guard await waitForState(.success, model: model) else { return }
 
         let calls = await client.recordedCalls()
         XCTAssertEqual(calls.count, 2)
@@ -290,7 +290,7 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         model.cancel()
 
         model.source = "Второй"
@@ -300,12 +300,12 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(2, client: client)
+        guard await waitForCallCount(2, client: client) else { return }
         await client.succeed(call: 1, with: "Актуальный")
-        await waitForState(.success, model: model)
+        guard await waitForState(.success, model: model) else { return }
 
         await client.succeed(call: 0, with: "Устаревший")
-        await Task.yield()
+        await settleTasks()
 
         XCTAssertEqual(model.state, .success)
         XCTAssertEqual(model.source, "Второй")
@@ -322,9 +322,9 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         await client.succeed(call: 0, with: "Результат")
-        await waitForState(.success, model: model)
+        guard await waitForState(.success, model: model) else { return }
 
         model.clear()
 
@@ -340,7 +340,7 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(2, client: client)
+        guard await waitForCallCount(2, client: client) else { return }
         model.cancel()
         model.clear()
 
@@ -348,7 +348,7 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertEqual(model.source, "")
 
         await client.succeed(call: 1, with: "Запоздалый результат")
-        await Task.yield()
+        await settleTasks()
         XCTAssertEqual(model.state, .empty)
     }
 
@@ -363,9 +363,9 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         await client.succeed(call: 0, with: "Скопировать")
-        await waitForState(.success, model: model)
+        guard await waitForState(.success, model: model) else { return }
 
         model.copyResult()
 
@@ -405,9 +405,9 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         await client.succeed(call: 0, with: "Результат")
-        await waitForState(.success, model: clocked)
+        guard await waitForState(.success, model: clocked) else { return }
         clocked.copyResult()
 
         clocked.popoverDidHide()
@@ -436,12 +436,12 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         await client.fail(
             call: 0,
             with: APIError.transport(requestCode: "A1B2C3D4")
         )
-        await waitForState(.error, model: model)
+        guard await waitForState(.error, model: model) else { return }
 
         model.popoverDidHide()
         clock.advance(by: 120)
@@ -499,7 +499,7 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
 
         model.popoverDidHide()
         clock.advance(by: 120)
@@ -511,7 +511,7 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertTrue(model.idleResetIsPending)
 
         await client.succeed(call: 0, with: "Готовый текст")
-        await waitForState(.success, model: model)
+        guard await waitForState(.success, model: model) else { return }
         XCTAssertEqual(
             history.entries,
             [.init(source: "Длинная расшифровка", result: "Готовый текст")]
@@ -539,7 +539,7 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
 
         model.popoverDidHide()
         clock.advance(by: 120)
@@ -566,15 +566,15 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertEqual(model.loadingPhase, .preparingCredentials)
         XCTAssertFalse(model.canSubmit)
         XCTAssertTrue(model.canCancel)
-        await credentials.waitForReads(1)
+        guard await credentials.waitForReads(1) else { return }
         model.cancel()
         model.source = "B"
         let secondURL = URL(string: "https://second.example")!
         model.submit(baseURL: secondURL, model: "model-b")
-        await credentials.waitForReads(2)
+        guard await credentials.waitForReads(2) else { return }
         await credentials.complete(read: 0, key: "old")
         await credentials.complete(read: 1, key: "fresh")
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         let calls = await client.recordedCalls()
         XCTAssertEqual(calls.count, 1)
         XCTAssertEqual(calls.first?.source, "B")
@@ -582,7 +582,7 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertEqual(calls.first?.baseURL, secondURL)
         XCTAssertEqual(calls.first?.apiKey, "fresh")
         await client.succeed(call: 0, with: "B final")
-        await waitForState(.success, model: model)
+        guard await waitForState(.success, model: model) else { return }
         XCTAssertEqual(model.result, "B final")
     }
 
@@ -593,7 +593,7 @@ final class EditorViewModelTests: XCTestCase {
         let model = EditorViewModel(apiClient: client, credentials: credentials, clipboard: ClipboardSpy(), now: { clock.now })
         model.source = "Frozen"
         model.submit(baseURL: baseURL, model: "frozen-model")
-        await credentials.waitForReads(1)
+        guard await credentials.waitForReads(1) else { return }
         model.source = "Later"
         model.popoverDidHide()
         clock.advance(by: 121)
@@ -601,12 +601,12 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertEqual(model.state, .loading)
         XCTAssertEqual(model.loadingPhase, .preparingCredentials)
         await credentials.complete(read: 0, key: "fresh")
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         let calls = await client.recordedCalls()
         XCTAssertEqual(calls.first?.source, "Frozen")
         XCTAssertEqual(calls.first?.model, "frozen-model")
         await client.succeed(call: 0, with: "Final")
-        await waitForState(.success, model: model)
+        guard await waitForState(.success, model: model) else { return }
     }
 
     func testShutdownDuringPreparationForbidsLatePostAndNewSubmit() async {
@@ -615,12 +615,12 @@ final class EditorViewModelTests: XCTestCase {
         let model = EditorViewModel(apiClient: client, credentials: credentials, clipboard: ClipboardSpy())
         model.source = "A"
         model.submit(baseURL: baseURL, model: "model")
-        await credentials.waitForReads(1)
+        guard await credentials.waitForReads(1) else { return }
         model.beginShutdown()
         XCTAssertFalse(model.canSubmit)
         model.submit(baseURL: baseURL, model: "new")
         await credentials.complete(read: 0, key: "late")
-        for _ in 0..<20 { await Task.yield() }
+        await settleTasks()
         let calls = await client.recordedCalls()
         XCTAssertTrue(calls.isEmpty)
         let reads = await credentials.readCount
@@ -633,7 +633,7 @@ final class EditorViewModelTests: XCTestCase {
             let model = EditorViewModel(apiClient: client, credentials: credential, clipboard: ClipboardSpy())
             model.source = "Source"
             model.submit(baseURL: baseURL, model: "model")
-            await waitForState(.error, model: model)
+            guard await waitForState(.error, model: model) else { return }
             let calls = await client.recordedCalls()
             XCTAssertTrue(calls.isEmpty)
             XCTAssertFalse(model.errorMessage?.contains("must-not-leak") ?? true)
@@ -647,9 +647,12 @@ final class EditorViewModelTests: XCTestCase {
         let model = makeModel(client: client, clipboard: clipboard, history: history)
         model.source = "Исходник"
         model.submit(baseURL: baseURL, model: "model", partialPreviewEnabled: true, credentials: ImmediateEditorCredentials(key: "key"))
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         await client.preview(call: 0, text: "сырой фрагмент")
-        for _ in 0..<500 { if !model.previewText.isEmpty { break }; await Task.yield() }
+        guard await waitUntil({ !model.previewText.isEmpty }) else {
+            XCTFail("Timed out waiting for preview text")
+            return
+        }
         XCTAssertEqual(model.previewText, "сырой фрагмент")
         XCTAssertNil(model.result)
         XCTAssertFalse(model.canCopy)
@@ -658,7 +661,7 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertTrue(history.entries.isEmpty)
         for i in 0..<2000 { await client.preview(call: 0, text: "фрагмент \(i)") }
         await client.succeed(call: 0, with: "Полный результат")
-        await waitForState(.success, model: model)
+        guard await waitForState(.success, model: model) else { return }
         XCTAssertEqual(model.previewText, "")
         XCTAssertEqual(model.result, "Полный результат")
         XCTAssertEqual(history.entries, [.init(source: "Исходник", result: "Полный результат")])
@@ -670,20 +673,23 @@ final class EditorViewModelTests: XCTestCase {
         let model = makeModel(client: client)
         model.source = "A"
         model.submit(baseURL: baseURL, model: "A", partialPreviewEnabled: true, credentials: ImmediateEditorCredentials(key: "key"))
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
         await client.preview(call: 0, text: "A")
         model.cancel()
         model.source = "B"
         model.submit(baseURL: baseURL, model: "B", partialPreviewEnabled: true, credentials: ImmediateEditorCredentials(key: "key"))
-        await waitForCallCount(2, client: client)
+        guard await waitForCallCount(2, client: client) else { return }
         await client.preview(call: 0, text: "late A")
         await client.succeed(call: 0, with: "late final A")
         await client.preview(call: 1, text: "B")
-        for _ in 0..<500 { if model.previewText == "B" { break }; await Task.yield() }
+        guard await waitUntil({ model.previewText == "B" }) else {
+            XCTFail("Timed out waiting for preview text \"B\", got \"\(model.previewText)\"")
+            return
+        }
         XCTAssertEqual(model.previewText, "B")
         XCTAssertNil(model.result)
         await client.fail(call: 1, with: APIError.invalidStreamingResponse)
-        await waitForState(.error, model: model)
+        guard await waitForState(.error, model: model) else { return }
         XCTAssertEqual(model.previewText, "")
         XCTAssertNil(model.result)
     }
@@ -703,30 +709,51 @@ final class EditorViewModelTests: XCTestCase {
         )
     }
 
+    private func waitUntil(
+        timeout: Duration = .seconds(2),
+        _ condition: () async -> Bool
+    ) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while true {
+            if await condition() {
+                return true
+            }
+            if ContinuousClock.now >= deadline {
+                return false
+            }
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
     private func waitForCallCount(
         _ expectedCount: Int,
         client: ControlledEditorAPIClient
-    ) async {
-        for _ in 0..<200 {
-            if await client.recordedCalls().count == expectedCount {
-                return
-            }
-            await Task.yield()
+    ) async -> Bool {
+        let reached = await waitUntil {
+            await client.recordedCalls().count == expectedCount
         }
-        XCTFail("Expected \(expectedCount) API calls")
+        if !reached {
+            let count = await client.recordedCalls().count
+            XCTFail("Timed out waiting for \(expectedCount) API call(s), got \(count)")
+        }
+        return reached
     }
 
     private func waitForState(
         _ expectedState: EditorState,
         model: EditorViewModel
-    ) async {
-        for _ in 0..<200 {
-            if model.state == expectedState {
-                return
-            }
-            await Task.yield()
+    ) async -> Bool {
+        let reached = await waitUntil { model.state == expectedState }
+        if !reached {
+            XCTFail("Timed out waiting for state \(expectedState), got \(model.state)")
         }
-        XCTFail("Expected state \(expectedState), got \(model.state)")
+        return reached
+    }
+
+    /// Gives already-resumed tasks a bounded window to run to completion on the
+    /// main actor before asserting that a late result was ignored.
+    private func settleTasks() async {
+        try? await Task.sleep(for: .milliseconds(10))
     }
 }
 
@@ -749,17 +776,31 @@ private actor ControlledEditorAPIClient: EditorAPIClient {
         return try await clean(request)
     }
 
-    func preview(call index: Int, text: String) { previews[index](text) }
+    func preview(call index: Int, text: String) {
+        guard previews.indices.contains(index) else {
+            XCTFail("No preview handler for call \(index)")
+            return
+        }
+        previews[index](text)
+    }
 
     func recordedCalls() -> [EditorRequest] {
         calls
     }
 
     func succeed(call index: Int, with value: String) {
+        guard continuations.indices.contains(index) else {
+            XCTFail("No suspended API call at index \(index)")
+            return
+        }
         continuations[index].resume(returning: value)
     }
 
     func fail(call index: Int, with error: any Error) {
+        guard continuations.indices.contains(index) else {
+            XCTFail("No suspended API call at index \(index)")
+            return
+        }
         continuations[index].resume(throwing: error)
     }
 }
@@ -825,7 +866,7 @@ private actor ControlledEditorCredentials: AsyncCredentialStoring {
     func apiKey(for providerURL: URL) async throws -> String? {
         try await withCheckedThrowingContinuation { continuations.append($0) }
     }
-    func waitForReads(_ count: Int) async {
+    func waitForReads(_ count: Int) async -> Bool {
         // Deadline-based waiting keeps the check robust under a loaded machine,
         // where a fixed number of yields may not schedule the reading task.
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
@@ -833,10 +874,18 @@ private actor ControlledEditorCredentials: AsyncCredentialStoring {
             try? await Task.sleep(for: .milliseconds(1))
         }
         if continuations.count != count {
-            XCTFail("Expected credential reads: \(count)")
+            XCTFail("Timed out waiting for \(count) credential read(s), got \(continuations.count)")
+            return false
         }
+        return true
     }
-    func complete(read: Int, key: String) { continuations[read].resume(returning: key) }
+    func complete(read: Int, key: String) {
+        guard continuations.indices.contains(read) else {
+            XCTFail("No suspended credential read at index \(read)")
+            return
+        }
+        continuations[read].resume(returning: key)
+    }
     func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) async throws {}
     func deleteAPIKey(operation: CredentialWriteOperation) async throws {}
 }

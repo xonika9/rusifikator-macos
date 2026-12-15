@@ -22,7 +22,7 @@ final class SettingsViewModelTests: XCTestCase {
         model.draftAPIKey = "draft-secret"
         model.checkConnection()
 
-        await waitForCheckToFinish(model)
+        guard await waitForConnectionState(.success, model: model) else { return }
         let call = await checker.recordedCall()
         XCTAssertEqual(call?.url.absoluteString, "https://draft.example/v1")
         XCTAssertEqual(call?.model, "draft/model")
@@ -222,10 +222,9 @@ final class SettingsViewModelTests: XCTestCase {
         model.draftAPIKey = ""
         model.draftAPIKey = "new-secret"
         model.checkConnection()
-        await settleTasks()
-        let reboundCall = await checker.recordedCall()
-        XCTAssertEqual(reboundCall?.url.absoluteString, "https://other.example/v1")
-        XCTAssertEqual(reboundCall?.apiKey, "new-secret")
+        guard let reboundCall = await waitForRecordedCall(checker: checker) else { return }
+        XCTAssertEqual(reboundCall.url.absoluteString, "https://other.example/v1")
+        XCTAssertEqual(reboundCall.apiKey, "new-secret")
     }
 
     func testSaveRejectsKeyBoundToDifferentProviderOrigin() async {
@@ -322,8 +321,7 @@ final class SettingsViewModelTests: XCTestCase {
         store.providerURLString = replacementURL.absoluteString
         model.submit(editor)
 
-        let submitted = await waitForEditorCallCount(1, client: editorClient)
-        XCTAssertTrue(submitted)
+        guard await waitForEditorCallCount(1, client: editorClient) else { return }
         let request = await editorClient.recordedCalls().first
         XCTAssertEqual(request?.baseURL, replacementURL)
         XCTAssertEqual(request?.apiKey, "replacement-secret")
@@ -351,7 +349,7 @@ final class SettingsViewModelTests: XCTestCase {
         store.providerURLString = "https://attacker.example/v1"
         model.submit(editor)
 
-        for _ in 0..<500 where editor.state == .loading { await Task.yield() }
+        guard await waitForEditorState(.error, model: editor) else { return }
         let calls = await editorClient.recordedCalls()
         XCTAssertTrue(calls.isEmpty)
         XCTAssertEqual(editor.state, .error)
@@ -370,8 +368,7 @@ final class SettingsViewModelTests: XCTestCase {
         )
         model.draftAPIKey = "first-key"
         model.checkConnection()
-        let startedInitialCheck = await waitForConnectionCallCount(1, checker: checker)
-        XCTAssertTrue(startedInitialCheck)
+        guard await waitForConnectionCallCount(1, checker: checker) else { return }
 
         model.draftModel = "second/model"
 
@@ -379,19 +376,14 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertTrue(model.canCheckConnection)
 
         model.checkConnection()
-        let startedReplacement = await waitForConnectionCallCount(2, checker: checker)
-        XCTAssertTrue(startedReplacement)
-        guard startedReplacement else {
-            await checker.succeed(call: 0)
-            return
-        }
+        guard await waitForConnectionCallCount(2, checker: checker) else { return }
 
         await checker.succeed(call: 0)
         await settleTasks()
         XCTAssertEqual(model.connectionState, .checking)
 
         await checker.succeed(call: 1)
-        await waitForConnectionState(.success, model: model)
+        guard await waitForConnectionState(.success, model: model) else { return }
         XCTAssertEqual(model.connectionState, .success)
 
         model.draftAPIKey = "third-key"
@@ -411,8 +403,7 @@ final class SettingsViewModelTests: XCTestCase {
         model.draftAPIKey = "initial-key"
 
         model.checkConnection()
-        let providerCheckStarted = await waitForConnectionCallCount(1, checker: checker)
-        XCTAssertTrue(providerCheckStarted)
+        guard await waitForConnectionCallCount(1, checker: checker) else { return }
         model.draftProviderURL = "https://other.example/v1"
         XCTAssertEqual(model.connectionState, .idle)
         await checker.succeed(call: 0)
@@ -421,16 +412,14 @@ final class SettingsViewModelTests: XCTestCase {
         model.draftAPIKey = ""
         model.draftAPIKey = "key-for-other-origin"
         model.checkConnection()
-        let modelCheckStarted = await waitForConnectionCallCount(2, checker: checker)
-        XCTAssertTrue(modelCheckStarted)
+        guard await waitForConnectionCallCount(2, checker: checker) else { return }
         model.draftModel = "other/model"
         XCTAssertEqual(model.connectionState, .idle)
         await checker.succeed(call: 1)
         await settleTasks()
 
         model.checkConnection()
-        let keyCheckStarted = await waitForConnectionCallCount(3, checker: checker)
-        XCTAssertTrue(keyCheckStarted)
+        guard await waitForConnectionCallCount(3, checker: checker) else { return }
         model.draftAPIKey = "replacement-key"
         XCTAssertEqual(model.connectionState, .idle)
         await checker.succeed(call: 2)
@@ -450,16 +439,17 @@ final class SettingsViewModelTests: XCTestCase {
         model.draftAPIKey = "key"
 
         model.checkConnection()
-        let startedInitialCheck = await waitForConnectionCallCount(1, checker: checker)
-        XCTAssertTrue(startedInitialCheck)
+        guard await waitForConnectionCallCount(1, checker: checker) else { return }
         await checker.fail(call: 0, with: APIError.unauthorized)
-        await waitForConnectionState(.failure(APIError.unauthorized.localizedDescription), model: model)
+        guard await waitForConnectionState(
+            .failure(APIError.unauthorized.localizedDescription),
+            model: model
+        ) else { return }
 
         model.checkConnection()
-        let startedRetry = await waitForConnectionCallCount(2, checker: checker)
-        XCTAssertTrue(startedRetry)
+        guard await waitForConnectionCallCount(2, checker: checker) else { return }
         await checker.succeed(call: 1)
-        await waitForConnectionState(.success, model: model)
+        guard await waitForConnectionState(.success, model: model) else { return }
 
         XCTAssertEqual(model.connectionState, .success)
     }
@@ -477,14 +467,13 @@ final class SettingsViewModelTests: XCTestCase {
         model.draftAPIKey = "key"
 
         model.checkConnection()
-        let checkStarted = await waitForConnectionCallCount(1, checker: checker)
-        XCTAssertTrue(checkStarted)
+        guard await waitForConnectionCallCount(1, checker: checker) else { return }
         await checker.fail(call: 0, with: SensitiveConnectionError())
 
-        await waitForConnectionState(
+        guard await waitForConnectionState(
             .failure("Не удалось выполнить действие. Попробуй ещё раз."),
             model: model
-        )
+        ) else { return }
     }
 
     func testRequiresApprovalIsShownAsEnabledAndCanBeDisabled() async {
@@ -577,7 +566,7 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: store, credentials: credentials,
                                       connectionChecker: RecordingConnectionChecker(),
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
-        await credentials.waitForReads(1)
+        guard await credentials.waitForReads(1) else { return }
         await credentials.finishRead(0, key: nil)
         await model.waitForInitialLoad()
         model.draftProviderURL = "https://saved.example/v1"
@@ -585,7 +574,7 @@ final class SettingsViewModelTests: XCTestCase {
         model.draftAPIKey = "saved-key"
         model.draftPartialPreviewEnabled = true
         let save = Task { await model.save() }
-        await credentials.waitForWrite()
+        guard await credentials.waitForWrite() else { return }
         XCTAssertTrue(model.isSaving)
         XCTAssertFalse(model.canCheckConnection)
         let editorClient = RecordingEditorAPIClient()
@@ -628,14 +617,14 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: SettingsStore(defaults: defaults), credentials: credentials,
                                       connectionChecker: RecordingConnectionChecker(),
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
-        await credentials.waitForReads(1)
+        guard await credentials.waitForReads(1) else { return }
         model.draftAPIKey = "new-draft"
         await credentials.finishRead(0, key: "old-applied")
         await model.waitForInitialLoad()
         XCTAssertEqual(model.draftAPIKey, "new-draft")
         XCTAssertEqual(model.currentAPIKey, "old-applied")
         model.discardDraftChanges()
-        await credentials.waitForReads(2)
+        guard await credentials.waitForReads(2) else { return }
         model.draftAPIKey = "after-discard"
         await credentials.finishRead(1, key: "old-applied")
         await model.waitForInitialLoad()
@@ -651,7 +640,7 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: store, credentials: credentials,
                                       connectionChecker: checker,
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
-        await credentials.waitForReads(1)
+        guard await credentials.waitForReads(1) else { return }
         model.draftModel = ""
         let close = await model.save()
         XCTAssertFalse(close)
@@ -664,7 +653,7 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(model.currentAPIKey, "stored-key")
         XCTAssertEqual(model.draftAPIKey, "stored-key")
         model.checkConnection()
-        await waitForConnectionState(.success, model: model)
+        guard await waitForConnectionState(.success, model: model) else { return }
         let call = await checker.recordedCall()
         XCTAssertEqual(call?.apiKey, "stored-key")
         XCTAssertEqual(call?.model, "corrected/model")
@@ -680,7 +669,7 @@ final class SettingsViewModelTests: XCTestCase {
                                       connectionChecker: checker,
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
         for read in 0..<2 {
-            await credentials.waitForReads(read + 1)
+            guard await credentials.waitForReads(read + 1) else { return }
             model.draftModel = "edited/model"
             model.draftPartialPreviewEnabled = true
             model.draftProviderURL = "https://liteapi.gotacat.dev/v1"
@@ -694,7 +683,7 @@ final class SettingsViewModelTests: XCTestCase {
             XCTAssertEqual(store.model, SettingsStore.defaultModel)
             XCTAssertFalse(store.partialPreviewEnabled)
             model.checkConnection()
-            await waitForConnectionState(.success, model: model)
+            guard await waitForConnectionState(.success, model: model) else { return }
             let call = await checker.recordedCall()
             XCTAssertEqual(call?.url.absoluteString, "https://liteapi.gotacat.dev/v1")
             XCTAssertEqual(call?.apiKey, "fresh-key")
@@ -709,7 +698,7 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: SettingsStore(defaults: defaults), credentials: credentials,
                                       connectionChecker: RecordingConnectionChecker(),
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
-        await credentials.waitForReads(1)
+        guard await credentials.waitForReads(1) else { return }
         model.draftAPIKey = ""
         await credentials.finishRead(0, key: "stored-key")
         await model.waitForInitialLoad()
@@ -726,7 +715,7 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: SettingsStore(defaults: defaults), credentials: credentials,
                                       connectionChecker: checker,
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
-        await credentials.waitForReads(1)
+        guard await credentials.waitForReads(1) else { return }
         model.draftProviderURL = "https://other.example/v1"
         await credentials.finishRead(0, key: "original-key")
         await model.waitForInitialLoad()
@@ -734,7 +723,7 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(model.draftAPIKey, "")
         XCTAssertEqual(model.currentAPIKey, "original-key")
         model.checkConnection()
-        await waitForConnectionState(.success, model: model)
+        guard await waitForConnectionState(.success, model: model) else { return }
         let call = await checker.recordedCall()
         XCTAssertEqual(call?.url.absoluteString, "https://other.example/v1")
         XCTAssertEqual(call?.apiKey, "")
@@ -761,19 +750,22 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: store, credentials: credentials,
                                       connectionChecker: RecordingConnectionChecker(),
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
-        await credentials.waitForReads(1)
+        guard await credentials.waitForReads(1) else { return }
         await credentials.finishRead(0, key: nil)
         await model.waitForInitialLoad()
         model.draftModel = "saved/model"
         model.draftAPIKey = "saved-key"
         let save = Task { await model.save() }
-        await credentials.waitForWrite()
+        guard await credentials.waitForWrite() else { return }
         save.cancel()
         model.beginShutdown()
         var waiting = false
         var finished = false
         let flush = Task { waiting = true; await model.flushStartedSave(); finished = true }
-        while !waiting { await Task.yield() }
+        guard await waitUntil({ waiting }) else {
+            XCTFail("Timed out waiting for flush task to start")
+            return
+        }
         XCTAssertFalse(finished)
         await credentials.finishWrite()
         let close = await save.value
@@ -791,9 +783,9 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: SettingsStore(defaults: defaults), credentials: credentials,
                                       connectionChecker: RecordingConnectionChecker(),
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
-        await credentials.waitForReads(1)
+        guard await credentials.waitForReads(1) else { return }
         model.discardDraftChanges()
-        await credentials.waitForReads(2)
+        guard await credentials.waitForReads(2) else { return }
         await credentials.finishRead(0, key: "obsolete")
         await credentials.finishRead(1, key: "fresh")
         await model.waitForInitialLoad()
@@ -810,14 +802,14 @@ final class SettingsViewModelTests: XCTestCase {
             let model = SettingsViewModel(store: store, credentials: credentials,
                                           connectionChecker: RecordingConnectionChecker(),
                                           loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
-            await credentials.waitForReads(1)
+            guard await credentials.waitForReads(1) else { return }
             await credentials.finishRead(0, key: "original-key")
             await model.waitForInitialLoad()
             model.draftProviderURL = "https://liteapi.gotacat.dev/v1"
             model.draftModel = "unstarted/model"
             model.draftAPIKey = ""
             let save = Task { await model.save() }
-            await credentials.waitForReads(2)
+            guard await credentials.waitForReads(2) else { return }
             XCTAssertTrue(model.isSaving)
             if shutdown {
                 model.beginShutdown()
@@ -848,9 +840,19 @@ final class SettingsViewModelTests: XCTestCase {
         return (defaults, suiteName)
     }
 
-    private func waitForCheckToFinish(_ model: SettingsViewModel) async {
-        for _ in 0..<100 where model.connectionState == .checking {
-            await Task.yield()
+    private func waitUntil(
+        timeout: Duration = .seconds(2),
+        _ condition: () async -> Bool
+    ) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while true {
+            if await condition() {
+                return true
+            }
+            if ContinuousClock.now >= deadline {
+                return false
+            }
+            try? await Task.sleep(for: .milliseconds(1))
         }
     }
 
@@ -858,45 +860,67 @@ final class SettingsViewModelTests: XCTestCase {
         _ expected: Int,
         checker: ControlledConnectionChecker
     ) async -> Bool {
-        for _ in 0..<500 {
-            if await checker.callCount() == expected {
-                return true
-            }
-            await Task.yield()
+        let reached = await waitUntil { await checker.callCount() == expected }
+        if !reached {
+            let count = await checker.callCount()
+            XCTFail("Timed out waiting for \(expected) connection call(s), got \(count)")
         }
-        return false
+        return reached
     }
 
     private func waitForConnectionState(
         _ expected: SettingsViewModel.ConnectionState,
         model: SettingsViewModel
-    ) async {
-        for _ in 0..<500 {
-            if model.connectionState == expected {
-                return
-            }
-            await Task.yield()
+    ) async -> Bool {
+        let reached = await waitUntil { model.connectionState == expected }
+        if !reached {
+            XCTFail(
+                "Timed out waiting for connection state \(expected), got \(model.connectionState)"
+            )
         }
-        XCTFail("Expected connection state \(expected), got \(model.connectionState)")
+        return reached
     }
 
     private func waitForEditorCallCount(
         _ expected: Int,
         client: RecordingEditorAPIClient
     ) async -> Bool {
-        for _ in 0..<500 {
-            if await client.recordedCalls().count == expected {
-                return true
-            }
-            await Task.yield()
+        let reached = await waitUntil {
+            await client.recordedCalls().count == expected
         }
-        return false
+        if !reached {
+            let count = await client.recordedCalls().count
+            XCTFail("Timed out waiting for \(expected) editor call(s), got \(count)")
+        }
+        return reached
     }
 
-    private func settleTasks() async {
-        for _ in 0..<20 {
-            await Task.yield()
+    private func waitForEditorState(
+        _ expected: EditorState,
+        model: EditorViewModel
+    ) async -> Bool {
+        let reached = await waitUntil { model.state == expected }
+        if !reached {
+            XCTFail("Timed out waiting for editor state \(expected), got \(model.state)")
         }
+        return reached
+    }
+
+    private func waitForRecordedCall(
+        checker: RecordingConnectionChecker
+    ) async -> RecordingConnectionChecker.Call? {
+        let reached = await waitUntil { await checker.recordedCall() != nil }
+        guard reached else {
+            XCTFail("Timed out waiting for a recorded connection check call")
+            return nil
+        }
+        return await checker.recordedCall()
+    }
+
+    /// Gives already-resumed tasks a bounded window to run to completion on the
+    /// main actor before asserting that a late result was ignored.
+    private func settleTasks() async {
+        try? await Task.sleep(for: .milliseconds(10))
     }
 }
 
@@ -958,10 +982,18 @@ private actor ControlledConnectionChecker: ConnectionChecking {
     }
 
     func succeed(call index: Int) {
+        guard continuations.indices.contains(index) else {
+            XCTFail("No suspended connection check at index \(index)")
+            return
+        }
         continuations[index].resume()
     }
 
     func fail(call index: Int, with error: any Error) {
+        guard continuations.indices.contains(index) else {
+            XCTFail("No suspended connection check at index \(index)")
+            return
+        }
         continuations[index].resume(throwing: error)
     }
 }
@@ -1029,14 +1061,36 @@ private actor ControlledSettingsCredentials: AsyncCredentialStoring {
         try await withCheckedThrowingContinuation { write = $0 }
     }
     func deleteAPIKey(operation: CredentialWriteOperation) async throws { deletes += 1 }
-    func waitForReads(_ count: Int) async {
-        for _ in 0..<500 { if reads.count == count { return }; await Task.yield() }
-        XCTFail("Expected reads: \(count)")
+    func waitForReads(_ count: Int) async -> Bool {
+        // Deadline-based waiting keeps the check robust under a loaded machine,
+        // where a fixed number of yields may not schedule the reading task.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while reads.count != count && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        if reads.count != count {
+            XCTFail("Timed out waiting for \(count) credential read(s), got \(reads.count)")
+            return false
+        }
+        return true
     }
-    func waitForWrite() async {
-        for _ in 0..<500 { if write != nil { return }; await Task.yield() }
-        XCTFail("Expected write")
+    func waitForWrite() async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while write == nil && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        if write == nil {
+            XCTFail("Timed out waiting for credential write to start")
+            return false
+        }
+        return true
     }
-    func finishRead(_ index: Int, key: String?) { reads[index].resume(returning: key) }
+    func finishRead(_ index: Int, key: String?) {
+        guard reads.indices.contains(index) else {
+            XCTFail("No suspended credential read at index \(index)")
+            return
+        }
+        reads[index].resume(returning: key)
+    }
     func finishWrite() { write?.resume(); write = nil }
 }
