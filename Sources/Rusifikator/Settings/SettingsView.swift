@@ -103,6 +103,7 @@ final class SettingsViewModel {
     @ObservationIgnored private var draftAPIKeyGeneration = 0
     @ObservationIgnored private var loadID: UUID?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var didRequestInitialCredentialLoad = false
     @ObservationIgnored private var activeWrite: CredentialWriteOperation?
     @ObservationIgnored private var saveWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var settingsPresentationGeneration = 0
@@ -127,11 +128,18 @@ final class SettingsViewModel {
 
         currentAPIKey = ""
         draftAPIKey = ""
-        reloadCredential()
     }
 
     func waitForInitialLoad() async {
         await loadTask?.value
+    }
+
+    func settingsDidAppear() {
+        refreshLoginItemStatus()
+        guard !didRequestInitialCredentialLoad else { return }
+        didRequestInitialCredentialLoad = true
+        guard !isShuttingDown else { return }
+        reloadCredential()
     }
 
     var canChangeAppliedSettings: Bool { !isSaving && !isShuttingDown }
@@ -612,7 +620,7 @@ struct SettingsView: View {
         }
         .background(AppTheme.window)
         .onAppear {
-            model.refreshLoginItemStatus()
+            model.settingsDidAppear()
         }
         .onDisappear {
             model.hideAPIKey()

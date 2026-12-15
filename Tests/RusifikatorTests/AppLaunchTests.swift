@@ -1,4 +1,5 @@
 import AppKit
+import Synchronization
 import XCTest
 import SwiftUI
 @testable import Rusifikator
@@ -14,6 +15,24 @@ final class AppLaunchTests: XCTestCase {
         XCTAssertEqual(delegate.editor.state, .empty)
         XCTAssertEqual(delegate.settings.currentAPIKey, "")
         XCTAssertNotNil(SingleInstanceGate.shared.onActivationRequest)
+    }
+
+    func testLaunchAndEditorOpenReadCredentialZeroTimes() async throws {
+        let credentials = LaunchCredentials()
+        let delegate = makeDelegate(credentials: credentials)
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        let popover = try popover(of: delegate)
+        defer {
+            popover.performClose(nil)
+            delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        }
+
+        XCTAssertEqual(credentials.readCount, 0)
+        delegate.perform(NSSelectorFromString("statusItemClicked:"), with: nil)
+        guard case .editor = delegate.coordinator.page else { return XCTFail("Activation must open editor") }
+        XCTAssertNotNil(popover.contentViewController)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(credentials.readCount, 0)
     }
 
     func testFirstSettingsOpeningCreatesAndRetainsOneNativeRootAcrossAllEntrances() throws {
@@ -213,6 +232,7 @@ final class AppLaunchTests: XCTestCase {
     }
 
     private func makeDelegate(
+        credentials suppliedCredentials: LaunchCredentials = LaunchCredentials(),
         makeUpdater: @escaping (@escaping (UpdateReport) -> Void) -> any UpdateStarting = { _ in LaunchUpdater() },
         scheduler: LaunchScheduler? = nil,
         history suppliedHistory: HistoryStore? = nil,
@@ -221,7 +241,7 @@ final class AppLaunchTests: XCTestCase {
         }
     ) -> AppDelegate {
         _ = NSApplication.shared
-        let credentials = AsyncCredentialStore(makeStore: { LaunchCredentials() })
+        let credentials = AsyncCredentialStore(makeStore: { suppliedCredentials })
         let defaults = UserDefaults(suiteName: "rusifikator-launch-\(UUID().uuidString)")!
         let history = suppliedHistory ?? HistoryStore(persistence: LaunchHistory())
         let settingsStore = SettingsStore(defaults: defaults)
@@ -248,8 +268,13 @@ final class AppLaunchTests: XCTestCase {
     }
 }
 
-private struct LaunchCredentials: CredentialStore {
-    func apiKey(for providerURL: URL) throws -> String? { nil }
+private final class LaunchCredentials: CredentialStore, @unchecked Sendable {
+    private let reads = Mutex(0)
+    var readCount: Int { reads.withLock { $0 } }
+    func apiKey(for providerURL: URL) throws -> String? {
+        reads.withLock { $0 += 1 }
+        return nil
+    }
     func saveAPIKey(_ apiKey: String, for providerURL: URL) throws {}
     func deleteAPIKey() throws {}
 }

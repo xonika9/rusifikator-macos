@@ -17,6 +17,7 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: checker,
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         model.draftProviderURL = "https://draft.example/v1"
@@ -48,6 +49,7 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         model.draftProviderURL = "https://saved.example/v1"
@@ -77,6 +79,7 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         model.draftProviderURL = "https://other.example/v1"
@@ -134,11 +137,114 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         XCTAssertEqual(model.draftAPIKey, "")
         XCTAssertEqual(model.currentAPIKey, "")
         XCTAssertNotEqual(model.loadMessage, "other-secret")
+    }
+
+    func testCredentialReadIsDeferredUntilSettingsAppearsAndRunsOnce() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = SettingsStore(defaults: defaults)
+        let credentials = MemoryCredentialStore()
+        try await credentials.saveAPIKey(
+            "stored-secret",
+            for: URL(string: SettingsStore.defaultProviderURLString)!
+        )
+        let model = SettingsViewModel(
+            store: store,
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await settleTasks()
+        let initialReads = await credentials.readCount
+        XCTAssertEqual(initialReads, 0)
+        XCTAssertEqual(model.currentAPIKey, "")
+        XCTAssertEqual(model.draftAPIKey, "")
+
+        model.settingsDidAppear()
+        await model.waitForInitialLoad()
+
+        let readsAfterAppear = await credentials.readCount
+        XCTAssertEqual(readsAfterAppear, 1)
+        XCTAssertEqual(model.currentAPIKey, "stored-secret")
+        XCTAssertEqual(model.draftAPIKey, "stored-secret")
+
+        model.settingsDidAppear()
+        await settleTasks()
+        let readsAfterRepeatedAppear = await credentials.readCount
+        XCTAssertEqual(readsAfterRepeatedAppear, 1)
+    }
+
+    func testRepeatedAppearanceDuringInitialLoadDoesNotDuplicateRead() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentials = ControlledSettingsCredentials()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        await settleTasks()
+        let initialReads = await credentials.readCount
+        XCTAssertEqual(initialReads, 0)
+
+        model.settingsDidAppear()
+        await credentials.waitForReads(1)
+        model.settingsDidAppear()
+        model.settingsDidAppear()
+        await settleTasks()
+        let readsDuringLoad = await credentials.readCount
+        XCTAssertEqual(readsDuringLoad, 1)
+
+        await credentials.finishRead(0, key: "stored-key")
+        await model.waitForInitialLoad()
+        XCTAssertEqual(model.currentAPIKey, "stored-key")
+        XCTAssertEqual(model.draftAPIKey, "stored-key")
+
+        model.settingsDidAppear()
+        await settleTasks()
+        let readsAfterLoad = await credentials.readCount
+        XCTAssertEqual(readsAfterLoad, 1)
+    }
+
+    func testSubmitWithoutSettingsAppearancePerformsIndependentCredentialRead() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = SettingsStore(defaults: defaults)
+        let credentials = MemoryCredentialStore()
+        try await credentials.saveAPIKey(
+            "stored-secret",
+            for: URL(string: SettingsStore.defaultProviderURLString)!
+        )
+        let model = SettingsViewModel(
+            store: store,
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        let editorClient = RecordingEditorAPIClient()
+        let editor = EditorViewModel(apiClient: editorClient, clipboard: ClipboardStub())
+        editor.source = "Расшифровка"
+        await settleTasks()
+        let readsBeforeSubmit = await credentials.readCount
+        XCTAssertEqual(readsBeforeSubmit, 0)
+
+        model.submit(editor)
+
+        let submitted = await waitForEditorCallCount(1, client: editorClient)
+        XCTAssertTrue(submitted)
+        let readsAfterSubmit = await credentials.readCount
+        XCTAssertEqual(readsAfterSubmit, 1)
+        let request = await editorClient.recordedCalls().first
+        XCTAssertEqual(request?.apiKey, "stored-secret")
+        XCTAssertEqual(model.currentAPIKey, "")
+        XCTAssertEqual(model.draftAPIKey, "")
     }
 
     func testIncrementalProviderURLTypingPreservesKeyBoundToOriginalOrigin() async throws {
@@ -156,6 +262,7 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         model.draftProviderURL = "https://liteapi.gotacat.dev/v1"
@@ -179,6 +286,7 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: checker,
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         model.draftAPIKey = "draft-secret"
@@ -297,6 +405,7 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: checker,
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         model.draftProviderURL = "https://other.example/v1"
@@ -328,6 +437,7 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         model.draftAPIKey = "draft-secret"
@@ -356,6 +466,7 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         model.draftProviderURL = "https://other.example/v1"
@@ -380,6 +491,7 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         model.draftAPIKey = "draft-secret"
@@ -578,6 +690,7 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: loginService)
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         XCTAssertTrue(model.loginItemIsEnabled)
@@ -842,6 +955,7 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         model.draftProviderURL = "https://other.example/v1"
@@ -868,6 +982,7 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: store, credentials: credentials,
                                       connectionChecker: RecordingConnectionChecker(),
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         await credentials.finishRead(0, key: nil)
         await model.waitForInitialLoad()
@@ -919,6 +1034,7 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: SettingsStore(defaults: defaults), credentials: credentials,
                                       connectionChecker: RecordingConnectionChecker(),
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         model.draftAPIKey = "new-draft"
         await credentials.finishRead(0, key: "old-applied")
@@ -942,6 +1058,7 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: store, credentials: credentials,
                                       connectionChecker: checker,
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         model.draftModel = ""
         let close = await model.save()
@@ -970,6 +1087,7 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: store, credentials: credentials,
                                       connectionChecker: checker,
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        model.settingsDidAppear()
         for read in 0..<2 {
             guard await credentials.waitForReads(read + 1) else { return }
             model.draftModel = "edited/model"
@@ -1000,6 +1118,7 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: SettingsStore(defaults: defaults), credentials: credentials,
                                       connectionChecker: RecordingConnectionChecker(),
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         model.draftAPIKey = ""
         await credentials.finishRead(0, key: "stored-key")
@@ -1017,6 +1136,7 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: SettingsStore(defaults: defaults), credentials: credentials,
                                       connectionChecker: checker,
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         model.draftProviderURL = "https://other.example/v1"
         await credentials.finishRead(0, key: "original-key")
@@ -1037,6 +1157,7 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: SettingsStore(defaults: defaults), credentials: MemoryCredentialStore(),
                                       connectionChecker: RecordingConnectionChecker(),
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
         model.draftAPIKey = "saved-key"
         let close = await model.save()
@@ -1052,6 +1173,7 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: store, credentials: credentials,
                                       connectionChecker: RecordingConnectionChecker(),
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         await credentials.finishRead(0, key: nil)
         await model.waitForInitialLoad()
@@ -1085,6 +1207,7 @@ final class SettingsViewModelTests: XCTestCase {
         let model = SettingsViewModel(store: SettingsStore(defaults: defaults), credentials: credentials,
                                       connectionChecker: RecordingConnectionChecker(),
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         model.discardDraftChanges()
         guard await credentials.waitForReads(2) else { return }
@@ -1104,6 +1227,7 @@ final class SettingsViewModelTests: XCTestCase {
             let model = SettingsViewModel(store: store, credentials: credentials,
                                           connectionChecker: RecordingConnectionChecker(),
                                           loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+            model.settingsDidAppear()
             guard await credentials.waitForReads(1) else { return }
             await credentials.finishRead(0, key: "original-key")
             await model.waitForInitialLoad()
@@ -1571,6 +1695,7 @@ private actor MemoryCredentialStore: AsyncCredentialStoring {
     private var key: String?
     private var origin: String?
     private var saveCount = 0
+    private(set) var readCount = 0
 
     func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) throws {
         operation.markStarted()
@@ -1584,6 +1709,7 @@ private actor MemoryCredentialStore: AsyncCredentialStoring {
     }
 
     func apiKey(for providerURL: URL) throws -> String? {
+        readCount += 1
         guard let key else { return nil }
         guard origin == (try ProviderOrigin.canonicalString(for: providerURL)) else {
             throw CredentialStoreError.providerOriginMismatch
@@ -1772,8 +1898,10 @@ private actor ControlledSettingsCredentials: AsyncCredentialStoring {
     private var reads: [CheckedContinuation<String?, any Error>] = []
     private var write: CheckedContinuation<Void, any Error>?
     private(set) var deletes = 0
+    private(set) var readCount = 0
     func apiKey(for providerURL: URL) async throws -> String? {
-        try await withCheckedThrowingContinuation { reads.append($0) }
+        readCount += 1
+        return try await withCheckedThrowingContinuation { reads.append($0) }
     }
     func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) async throws {
         operation.markStarted()

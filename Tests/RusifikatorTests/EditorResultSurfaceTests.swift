@@ -32,7 +32,8 @@ final class EditorResultSurfaceTests: XCTestCase {
             Task { await api.finish("") }
         }
         await history.waitForInitialLoad()
-        await settings.waitForInitialLoad()
+        let readsOnEditorOpen = await credentials.readCount()
+        XCTAssertEqual(readsOnEditorOpen, 0)
         let body = (1...60).map { "Синтетическая строка \($0) для проверки результата." }.joined(separator: "\n")
         editor.source = "Вымышленный исходник"
         editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture", partialPreviewEnabled: true)
@@ -40,6 +41,8 @@ final class EditorResultSurfaceTests: XCTestCase {
         while !(await api.isWaiting) && ContinuousClock.now < deadline { await Task.yield() }
         let waiting = await api.isWaiting
         XCTAssertTrue(waiting)
+        let readsAfterSubmit = await credentials.readCount()
+        XCTAssertEqual(readsAfterSubmit, 1)
         await api.preview(body)
         let preview = try await waitForText(body, in: host)
         let previewScroll = try XCTUnwrap(preview.enclosingScrollView)
@@ -111,8 +114,13 @@ private actor ResultSurfaceAPI: EditorAPIClient {
     }
 }
 
-private struct ResultSurfaceCredentials: AsyncCredentialStoring {
-    func apiKey(for providerURL: URL) async throws -> String? { "synthetic" }
+private actor ResultSurfaceCredentials: AsyncCredentialStoring {
+    private var reads = 0
+    func readCount() -> Int { reads }
+    func apiKey(for providerURL: URL) async throws -> String? {
+        reads += 1
+        return "synthetic"
+    }
     func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) async throws {}
     func deleteAPIKey(operation: CredentialWriteOperation) async throws {}
 }
