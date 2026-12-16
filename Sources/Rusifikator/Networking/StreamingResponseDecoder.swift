@@ -95,7 +95,7 @@ struct StreamingResponseDecoder {
             event.append(10)
             event.append(contentsOf: line[valueStart...])
         } else {
-            event = Array(line[valueStart...])
+            event.append(contentsOf: line[valueStart...])
         }
         hasData = true
         line.removeAll(keepingCapacity: true)
@@ -168,7 +168,9 @@ struct StreamingResponseDecoder {
         static func parse(_ raw: UnsafeRawBufferPointer) -> Chunk? {
             var reader = Reader(bytes: raw)
             guard reader.isValidUTF8() else { return nil }
+            reader.skipWhitespace()
             guard let chunk = reader.parseEnvelope() else { return nil }
+            reader.skipWhitespace()
             guard reader.isAtEnd else { return nil }
             return chunk
         }
@@ -344,9 +346,14 @@ struct StreamingResponseDecoder {
             mutating func parseDelta() -> Delta? {
                 guard expect(0x7B) else { return nil }
                 skipWhitespace()
+                if current == 0x7D {
+                    index += 1
+                    return Delta(content: nil, toolCalls: nil, functionCall: nil)
+                }
                 var content: String?
                 var sawContent = false
-                var sawIgnoredFlag = false
+                var sawToolCalls = false
+                var sawFunctionCall = false
                 while true {
                     guard let key = parseKey() else { return nil }
                     skipWhitespace()
@@ -358,13 +365,19 @@ struct StreamingResponseDecoder {
                             guard parseStringOrNull(into: &content) else { return nil }
                             sawContent = true
                         }
-                    } else if keyMatches(key, "tool_calls") || keyMatches(key, "function_call") {
-                        if sawIgnoredFlag { return nil }
+                    } else if keyMatches(key, "tool_calls") {
+                        if sawToolCalls { return nil }
                         else {
                             // `null` is the only supported value; anything else is
                             // rejected by the caller through the JSONDecoder path.
                             guard current == 0x6E, skipLiteral("null") else { return nil }
-                            sawIgnoredFlag = true
+                            sawToolCalls = true
+                        }
+                    } else if keyMatches(key, "function_call") {
+                        if sawFunctionCall { return nil }
+                        else {
+                            guard current == 0x6E, skipLiteral("null") else { return nil }
+                            sawFunctionCall = true
                         }
                     } else {
                         guard parseUnknownValue(depth: 0) else { return nil }

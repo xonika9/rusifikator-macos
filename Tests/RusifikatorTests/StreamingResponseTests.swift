@@ -149,6 +149,29 @@ final class StreamingResponseTests: XCTestCase {
         XCTAssertEqual(try decoder.finish(), "Привет 👋\n")
     }
 
+    func testOuterWhitespaceEmptyDeltaAndBothNullFlagsDecode() throws {
+        let first = "data: \t" + #"{"choices":[{"index":0,"delta":{"content":"a","tool_calls":null,"function_call":null}}]}"# + " \t\n\n"
+        let second = "data: " + #"{"choices":[{"index":0,"delta":{ }}]}"# + "\n\n"
+        let third = #"data: {"choices":[{"index":0,"delta":{"function_call":null,"content":null,"tool_calls":null}}]}"# + "\n\n"
+        let stop = #"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"# + "\n\ndata: [DONE]\n\n"
+        var decoder = StreamingResponseDecoder()
+        XCTAssertEqual(try decoder.append(Data((first + second + third + stop).utf8)), "a")
+        XCTAssertEqual(try decoder.finish(), "a")
+    }
+
+    func testDuplicateDeltaKeysStillFollowJSONDecoderRules() throws {
+        let duplicateContent = #"data: {"choices":[{"index":0,"delta":{"content":"first","content":"second","tool_calls":null,"function_call":null}}]}"# + "\n\n"
+        let duplicateToolCalls = #"data: {"choices":[{"index":0,"delta":{"content":"ok","tool_calls":null,"tool_calls":null}}]}"# + "\n\n"
+        let duplicateFunctionCall = #"data: {"choices":[{"index":0,"delta":{"content":"ok","function_call":null,"function_call":null}}]}"# + "\n\n"
+        let tail = #"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"# + "\n\ndata: [DONE]\n\n"
+        var content = StreamingResponseDecoder()
+        XCTAssertEqual(try content.append(Data((duplicateContent + tail).utf8)), "first")
+        XCTAssertEqual(try content.finish(), "first")
+        var tools = StreamingResponseDecoder()
+        XCTAssertEqual(try tools.append(Data((duplicateToolCalls + duplicateFunctionCall + tail).utf8)), "okok")
+        XCTAssertEqual(try tools.finish(), "okok")
+    }
+
     func testFastAndFallbackParsersMatchAcrossEdgePayloadsAndChunkSplits() {
         let depth100 = String(repeating: "[", count: 100) + String(repeating: "]", count: 100)
         let scenarios: [PayloadScenario] = [
