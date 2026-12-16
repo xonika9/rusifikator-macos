@@ -116,6 +116,9 @@ struct StreamingResponseDecoder {
         if let fast = event.withUnsafeBufferPointer({ FastReader.parse(UnsafeRawBufferPointer($0)) }) {
             chunk = fast
         } else {
+            guard event.withUnsafeBufferPointer({
+                FastReader.isValidUTF8(UnsafeRawBufferPointer($0))
+            }) else { throw APIError.invalidStreamingResponse }
             do { chunk = try jsonDecoder.decode(Chunk.self, from: Data(event)) }
             catch { throw APIError.invalidStreamingResponse }
         }
@@ -157,6 +160,11 @@ struct StreamingResponseDecoder {
     /// everything else, so `JSONDecoder` keeps its exact acceptance rules for
     /// exotic payloads and malformed input.
     private enum FastReader {
+        static func isValidUTF8(_ raw: UnsafeRawBufferPointer) -> Bool {
+            let reader = Reader(bytes: raw)
+            return reader.isValidUTF8()
+        }
+
         static func parse(_ raw: UnsafeRawBufferPointer) -> Chunk? {
             var reader = Reader(bytes: raw)
             guard reader.isValidUTF8() else { return nil }
