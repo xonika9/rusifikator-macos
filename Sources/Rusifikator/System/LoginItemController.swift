@@ -175,31 +175,31 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
     }
 
     var status: LoginItemController.Status {
-        guard let data = try? Data(contentsOf: plistURL),
-              isOwnedPlist(data)
+        guard let plist = ownedPlist(),
+              plist["ProgramArguments"] as? [String] == [executableURL.path],
+              plist["RunAtLoad"] as? Bool == true
         else {
             return .disabled
         }
         return .enabled
     }
 
-    private func isOwnedPlist(_ data: Data) -> Bool {
-        guard let plist = try? PropertyListSerialization.propertyList(
-            from: data,
-            format: nil
-        ) as? [String: Any] else {
-            return false
+    private func ownedPlist() -> [String: Any]? {
+        guard let data = try? Data(contentsOf: plistURL),
+              let plist = try? PropertyListSerialization.propertyList(
+                  from: data,
+                  format: nil
+              ) as? [String: Any],
+              plist["Label"] as? String == bundleIdentifier
+        else {
+            return nil
         }
-        return plist["Label"] as? String == bundleIdentifier
-            && plist["ProgramArguments"] as? [String] == [executableURL.path]
-            && plist["RunAtLoad"] as? Bool == true
+        return plist
     }
 
     func register() throws {
         if fileManager.fileExists(atPath: plistURL.path) {
-            guard let data = try? Data(contentsOf: plistURL),
-                  isOwnedPlist(data)
-            else {
+            guard ownedPlist() != nil else {
                 throw LoginItemError.foreignLaunchAgent
             }
         }
@@ -227,9 +227,7 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
     }
 
     func unregister() throws {
-        guard let data = try? Data(contentsOf: plistURL),
-              isOwnedPlist(data)
-        else {
+        guard ownedPlist() != nil else {
             return
         }
         do {

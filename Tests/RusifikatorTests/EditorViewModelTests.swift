@@ -620,7 +620,7 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
 
         model.popoverDidHide()
         clock.advance(by: 120)
@@ -628,7 +628,7 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertTrue(model.idleResetIsPending)
 
         await client.succeed(call: 0, with: "Готовый текст")
-        await waitForState(.success, model: model)
+        guard await waitForState(.success, model: model) else { return }
 
         model.source = "Свежий черновик"
         XCTAssertFalse(model.idleResetIsPending)
@@ -664,7 +664,7 @@ final class EditorViewModelTests: XCTestCase {
             credentials: ImmediateEditorCredentials(key: "key"),
             systemPrompt: "system"
         )
-        await waitForCallCount(1, client: client)
+        guard await waitForCallCount(1, client: client) else { return }
 
         model.popoverDidHide()
         clock.advance(by: 120)
@@ -672,7 +672,7 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertTrue(model.idleResetIsPending)
 
         await client.succeed(call: 0, with: "Готовый текст")
-        await waitForState(.success, model: model)
+        guard await waitForState(.success, model: model) else { return }
 
         model.popoverDidHide()
         clock.advance(by: 1)
@@ -775,7 +775,7 @@ final class EditorViewModelTests: XCTestCase {
             model.source = "Исходный текст"
 
             model.submit(baseURL: testCase.baseURL, model: testCase.model)
-            for _ in 0..<20 { await Task.yield() }
+            await settleTasks()
 
             XCTAssertEqual(model.state, .error)
             XCTAssertEqual(model.errorMessage, testCase.message)

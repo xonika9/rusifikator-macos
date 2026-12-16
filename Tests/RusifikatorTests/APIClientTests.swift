@@ -355,9 +355,9 @@ final class APIClientTests: XCTestCase {
             diagnosticSink: { messages.append($0.message) }
         )
         let invalidKeys = [
-            "  sk-SYNTHETIC-CR-KEY\u{000D}TAIL  ",
-            "  sk-SYNTHETIC-LF-KEY\u{000A}TAIL  ",
-            "  sk-SYNTHETIC-NUL-KEY\u{0000}TAIL  "
+            "  sk-" + "SYNTHETIC-CR-KEY\u{000D}TAIL  ",
+            "  sk-" + "SYNTHETIC-LF-KEY\u{000A}TAIL  ",
+            "  sk-" + "SYNTHETIC-NUL-KEY\u{0000}TAIL  "
         ]
 
         for key in invalidKeys {
@@ -868,7 +868,7 @@ final class APIClientTests: XCTestCase {
             case timeout
         }
 
-        let modelMarker = "sk-model-marker-7b1f"
+        let modelMarker = "sk-" + "model-marker-7b1f"
         let hostMarker = "host-marker-4d2a"
         let keyMarker = "sk-key-marker-9e3c"
         let transcriptMarker = "transcript-marker-8a6d"
@@ -1812,7 +1812,7 @@ private struct IsolationTestCredentials: AsyncCredentialStoring {
 
 @MainActor
 private final class IsolationTestClipboard: ClipboardService {
-    func copy(_ string: String) {}
+    func copy(_ string: String) -> Bool { true }
 }
 
 final class URLProtocolStub: URLProtocol, @unchecked Sendable {

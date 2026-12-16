@@ -203,7 +203,7 @@ allowed_keys = {public_key, signature}
 public_key_bytes = decode(public_key)
 signature_bytes = decode(signature)
 for token in re.findall(
-    r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]+={0,2}(?![A-Za-z0-9+/=])", text
+    r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]+={0,2}(?![A-Za-z0-9+/=])", text
 ):
     if token in allowed_keys:
         continue

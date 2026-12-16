@@ -663,7 +663,7 @@ final class EditorResultSurfaceTests: XCTestCase {
             let preview = try await waitForText(expected, in: host)
             XCTAssertEqual(Array(preview.string.utf16), Array(expected.utf16))
             XCTAssertFalse(preview.isSelectable)
-            assertUniformAttributes(in: preview, expectedColor: .labelColor)
+            assertUniformAttributes(in: preview, expectedColor: NSColor(AppTheme.text))
         }
 
         await api.finish(body)
@@ -673,7 +673,7 @@ final class EditorResultSurfaceTests: XCTestCase {
         let final = try XCTUnwrap(textViews(in: host).first { $0.string == body })
         XCTAssertEqual(Array(final.string.utf16), Array(body.utf16))
         XCTAssertTrue(final.isSelectable)
-        assertUniformAttributes(in: final, expectedColor: .labelColor)
+        assertUniformAttributes(in: final, expectedColor: NSColor(AppTheme.text))
         XCTAssertTrue(window.makeFirstResponder(final))
         editor.copyResult()
         XCTAssertEqual(clipboard.values, [body])
@@ -731,7 +731,7 @@ final class EditorResultSurfaceTests: XCTestCase {
         let preview = try await waitForText(previewText, in: host)
         XCTAssertEqual(Array(preview.string.utf16), Array(previewText.utf16), file: file, line: line)
         XCTAssertFalse(preview.isSelectable, file: file, line: line)
-        assertUniformAttributes(in: preview, expectedColor: .labelColor, file: file, line: line)
+        assertUniformAttributes(in: preview, expectedColor: NSColor(AppTheme.text), file: file, line: line)
         let previewScroll = try XCTUnwrap(preview.enclosingScrollView, file: file, line: line)
         let clip = previewScroll.contentView
         let viewport = clip.bounds.size
@@ -756,7 +756,7 @@ final class EditorResultSurfaceTests: XCTestCase {
         let final = try XCTUnwrap(textViews(in: host).first { $0.string == body }, file: file, line: line)
         XCTAssertEqual(Array(final.string.utf16), Array(body.utf16), file: file, line: line)
         XCTAssertTrue(final.isSelectable, file: file, line: line)
-        assertUniformAttributes(in: final, expectedColor: .labelColor, file: file, line: line)
+        assertUniformAttributes(in: final, expectedColor: NSColor(AppTheme.text), file: file, line: line)
         let finalScroll = try XCTUnwrap(final.enclosingScrollView, file: file, line: line)
         let finalClip = finalScroll.contentView
         XCTAssertEqual(finalClip.bounds.size, viewport, file: file, line: line)

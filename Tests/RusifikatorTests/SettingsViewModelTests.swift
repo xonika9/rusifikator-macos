@@ -195,7 +195,7 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(initialReads, 0)
 
         model.settingsDidAppear()
-        await credentials.waitForReads(1)
+        guard await credentials.waitForReads(1) else { return }
         model.settingsDidAppear()
         model.settingsDidAppear()
         await settleTasks()
@@ -237,8 +237,7 @@ final class SettingsViewModelTests: XCTestCase {
 
         model.submit(editor)
 
-        let submitted = await waitForEditorCallCount(1, client: editorClient)
-        XCTAssertTrue(submitted)
+        guard await waitForEditorCallCount(1, client: editorClient) else { return }
         let readsAfterSubmit = await credentials.readCount
         XCTAssertEqual(readsAfterSubmit, 1)
         let request = await editorClient.recordedCalls().first
@@ -313,12 +312,13 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: checker,
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         let invalidKeys = [
-            "  sk-SYNTHETIC-CR-KEY\u{000D}TAIL  ",
-            "  sk-SYNTHETIC-LF-KEY\u{000A}TAIL  ",
-            "  sk-SYNTHETIC-NUL-KEY\u{0000}TAIL  "
+            "  sk-" + "SYNTHETIC-CR-KEY\u{000D}TAIL  ",
+            "  sk-" + "SYNTHETIC-LF-KEY\u{000A}TAIL  ",
+            "  sk-" + "SYNTHETIC-NUL-KEY\u{0000}TAIL  "
         ]
         for invalidKey in invalidKeys {
             model.draftProviderURL = "https://saved.example/v1"
@@ -367,6 +367,7 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: checker,
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         model.draftProviderURL = "https://saved.example/v1"
@@ -384,7 +385,7 @@ final class SettingsViewModelTests: XCTestCase {
 
         model.draftAPIKey = " \n\t sk-valid-check-key \r\n "
         model.checkConnection()
-        await waitForCheckToFinish(model)
+        guard await waitForConnectionState(.success, model: model) else { return }
         let call = await checker.recordedCall()
         XCTAssertEqual(call?.apiKey, "sk-valid-check-key")
         XCTAssertEqual(model.connectionState, .success)
@@ -551,7 +552,8 @@ final class SettingsViewModelTests: XCTestCase {
                 connectionChecker: RecordingConnectionChecker(),
                 loginItem: LoginItemController(service: FakeSettingsLoginItemService())
             )
-            await credentials.waitForReads(1)
+            model.settingsDidAppear()
+            guard await credentials.waitForReads(1) else { return }
             await credentials.finishRead(0, key: "stored-key")
             await model.waitForInitialLoad()
 
@@ -578,13 +580,12 @@ final class SettingsViewModelTests: XCTestCase {
             store.providerURLString = " https://fixed.example/v1 "
             store.model = " fixed/model "
             model.submit(editor)
-            await credentials.waitForReads(2)
+            guard await credentials.waitForReads(2) else { return }
             let callsBeforeKey = await editorClient.recordedCalls()
             XCTAssertTrue(callsBeforeKey.isEmpty, testCase.name)
             await credentials.finishRead(1, key: "fixed-key")
-            let submitted = await waitForEditorCallCount(1, client: editorClient)
-            XCTAssertTrue(submitted, testCase.name)
-            await waitForEditorState(.success, model: editor)
+            guard await waitForEditorCallCount(1, client: editorClient) else { return }
+            guard await waitForEditorState(.success, model: editor) else { return }
 
             let calls = await editorClient.recordedCalls()
             XCTAssertEqual(calls.count, 1, testCase.name)
@@ -613,14 +614,14 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
         let editorClient = PausedEditorAPIClient()
         let editor = EditorViewModel(apiClient: editorClient, credentials: credentials, clipboard: ClipboardStub())
         editor.source = "Активный текст"
 
         model.submit(editor)
-        let started = await waitForPausedCallCount(1, client: editorClient)
-        XCTAssertTrue(started)
+        guard await waitForPausedCallCount(1, client: editorClient) else { return }
         XCTAssertEqual(editor.state, .loading)
 
         store.providerURLString = "http://example.com/v1"
@@ -634,7 +635,7 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(callsWhileActive.count, 1)
 
         await editorClient.succeed(call: 0, with: "Готово")
-        await waitForEditorState(.success, model: editor)
+        guard await waitForEditorState(.success, model: editor) else { return }
         XCTAssertEqual(editor.result, "Готово")
     }
 
@@ -806,6 +807,7 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: checker,
             loginItem: LoginItemController(service: loginService)
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         model.setLoginItemEnabled(true)
@@ -824,22 +826,20 @@ final class SettingsViewModelTests: XCTestCase {
         model.draftModel = "valid/model"
         model.draftAPIKey = "draft-key"
         model.checkConnection()
-        let startedFailureCheck = await waitForConnectionCallCount(1, checker: checker)
-        XCTAssertTrue(startedFailureCheck)
+        guard await waitForConnectionCallCount(1, checker: checker) else { return }
         await checker.fail(call: 0, with: APIError.unauthorized)
-        await waitForConnectionState(
+        guard await waitForConnectionState(
             .failure(APIError.unauthorized.localizedDescription),
             model: model
-        )
+        ) else { return }
         XCTAssertEqual(model.feedback?.text, APIError.unauthorized.localizedDescription)
         XCTAssertEqual(model.feedback?.isError, true)
         XCTAssertFalse(model.feedback?.text.contains("RAW_SYSTEM_ERROR_SECRET") ?? true)
 
         model.checkConnection()
-        let startedRetry = await waitForConnectionCallCount(2, checker: checker)
-        XCTAssertTrue(startedRetry)
+        guard await waitForConnectionCallCount(2, checker: checker) else { return }
         await checker.succeed(call: 1)
-        await waitForConnectionState(.success, model: model)
+        guard await waitForConnectionState(.success, model: model) else { return }
         XCTAssertEqual(model.feedback?.text, "Не удалось выполнить действие. Попробуй ещё раз.")
         XCTAssertFalse(model.feedback?.text.contains("RAW_SYSTEM_ERROR_SECRET") ?? true)
 
@@ -859,6 +859,7 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
         let keychainMessage = CredentialStoreError.keychainFailure(-25293).localizedDescription
         XCTAssertEqual(model.feedback?.text, keychainMessage)
@@ -941,11 +942,12 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
         XCTAssertEqual(model.draftAPIKey, "old-secret")
 
         let reset = Task { await model.reset() }
-        await credentials.waitForDelete()
+        guard await credentials.waitForDelete() else { return }
         XCTAssertTrue(model.isSaving)
         model.draftModel = "edited/model"
         XCTAssertEqual(model.saveState, .idle)
@@ -984,10 +986,11 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         let reset = Task { await model.reset() }
-        await credentials.waitForDelete()
+        guard await credentials.waitForDelete() else { return }
         model.draftAPIKey = "new-secret"
         await credentials.finishDelete()
         await reset.value
@@ -1023,10 +1026,11 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         let reset = Task { await model.reset() }
-        await credentials.waitForDelete()
+        guard await credentials.waitForDelete() else { return }
         model.draftProviderURL = "https://other.example/v1"
         await credentials.finishDelete()
         await reset.value
@@ -1060,10 +1064,11 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
 
         let reset = Task { await model.reset() }
-        await credentials.waitForDelete()
+        guard await credentials.waitForDelete() else { return }
         model.draftProviderURL = "https://other.example/v1"
         model.draftAPIKey = ""
         model.draftAPIKey = "new-secret"
@@ -1112,11 +1117,12 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
+        model.settingsDidAppear()
         await model.waitForInitialLoad()
         XCTAssertEqual(model.draftAPIKey, "saved-secret")
 
         let reset = Task { await model.reset() }
-        await credentials.waitForDelete()
+        guard await credentials.waitForDelete() else { return }
         await credentials.failDelete(with: SensitiveConnectionError())
         await reset.value
 
@@ -1472,7 +1478,8 @@ final class SettingsViewModelTests: XCTestCase {
         coordinator.page = .settings
         let first = coordinator.settingsPresentation
         XCTAssertNotNil(first)
-        await credentials.waitForReads(1)
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
         model.showsAPIKey = true
 
         coordinator.endSettingsPresentation()
@@ -1506,7 +1513,8 @@ final class SettingsViewModelTests: XCTestCase {
         bindPresentationLifecycle(coordinator, to: model)
         coordinator.page = .settings
         let first = coordinator.settingsPresentation
-        await credentials.waitForReads(1)
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
         model.showsAPIKey = true
 
         coordinator.page = .history
@@ -1539,7 +1547,8 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
-        await credentials.waitForReads(1)
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
         await credentials.finishRead(0, key: "saved-secret")
         await model.waitForInitialLoad()
         let coordinator = PopoverCoordinator()
@@ -1549,7 +1558,7 @@ final class SettingsViewModelTests: XCTestCase {
         model.showsAPIKey = true
 
         model.discardDraftChanges()
-        await credentials.waitForReads(2)
+        guard await credentials.waitForReads(2) else { return }
         assertSecureFieldShown(model)
         XCTAssertTrue(coordinator.closeSettings(presentation))
         guard case .editor = coordinator.page else {
@@ -1576,7 +1585,8 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
-        await credentials.waitForReads(1)
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
         await credentials.finishRead(0, key: nil)
         await model.waitForInitialLoad()
         let coordinator = PopoverCoordinator()
@@ -1590,7 +1600,7 @@ final class SettingsViewModelTests: XCTestCase {
             guard await model.save() else { return false }
             return coordinator.closeSettings(first)
         }
-        await credentials.waitForWrite()
+        guard await credentials.waitForWrite() else { return }
         XCTAssertTrue(model.isSaving)
         assertSecureFieldShown(model)
 
@@ -1627,7 +1637,8 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
-        await credentials.waitForReads(1)
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
         await credentials.finishRead(0, key: nil)
         await model.waitForInitialLoad()
         let coordinator = PopoverCoordinator()
@@ -1640,7 +1651,7 @@ final class SettingsViewModelTests: XCTestCase {
             guard await model.save() else { return false }
             return coordinator.closeSettings(first)
         }
-        await credentials.waitForWrite()
+        guard await credentials.waitForWrite() else { return }
 
         coordinator.page = .history
         XCTAssertNil(coordinator.settingsPresentation)
@@ -1666,7 +1677,8 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
-        await credentials.waitForReads(1)
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
         await credentials.finishRead(0, key: nil)
         await model.waitForInitialLoad()
         let coordinator = PopoverCoordinator()
@@ -1680,7 +1692,7 @@ final class SettingsViewModelTests: XCTestCase {
             guard await model.save() else { return false }
             return coordinator.closeSettings(presentation)
         }
-        await credentials.waitForWrite()
+        guard await credentials.waitForWrite() else { return }
         XCTAssertEqual(coordinator.settingsPresentation, presentation)
         assertSecureFieldShown(model)
         await credentials.finishWrite()
@@ -1705,7 +1717,8 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: RecordingConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
-        await credentials.waitForReads(1)
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
         let coordinator = PopoverCoordinator()
         bindPresentationLifecycle(coordinator, to: model)
         coordinator.page = .settings
@@ -2105,12 +2118,16 @@ private actor RecordingResetCredentials: AsyncCredentialStoring {
         origin = nil
     }
 
-    func waitForDelete(_ count: Int = 1) async {
-        for _ in 0..<500 {
-            if deleteCount == count && deleteContinuation != nil { return }
-            await Task.yield()
+    func waitForDelete(_ count: Int = 1) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while deleteCount != count || deleteContinuation == nil {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Timed out waiting for credential deletion")
+                return false
+            }
+            try? await Task.sleep(for: .milliseconds(1))
         }
-        XCTFail("Expected delete: \(count)")
+        return true
     }
 
     func finishDelete() {

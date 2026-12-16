@@ -10,6 +10,7 @@ import plistlib
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -534,8 +535,7 @@ print -r -- fixture-disk-image > "$dmg_path"
         self.make_artifacts(downloaded)
         fake_bin = self.root / "bin"
         fake_bin.mkdir()
-        for name in ("grep", "sed", "head"):
-            os.symlink(shutil.which(name), fake_bin / name)
+        os.symlink(sys.executable, fake_bin / "python3")
         result = self.run_script("verify-release-artifacts.sh", downloaded, env=dict(
             os.environ, PATH=str(fake_bin)))
         self.assertNotEqual(result.returncode, 0)
@@ -545,6 +545,8 @@ print -r -- fixture-disk-image > "$dmg_path"
         for label, secret in (
             ("32-byte", base64.b64encode(bytes(range(32))).decode()),
             ("96-byte", base64.b64encode(bytes(range(96))).decode()),
+            ("assigned-32-byte", "KEY=" + base64.b64encode(bytes(range(32))).decode()),
+            ("assigned-96-byte", "KEY=" + base64.b64encode(bytes(range(96))).decode()),
         ):
             for location in ("appcast", "release-notes"):
                 with self.subTest(label=label, location=location):
@@ -565,7 +567,7 @@ print -r -- fixture-disk-image > "$dmg_path"
                     result = self.run_script("verify-release-artifacts.sh", directory)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(artifact_name, result.stderr)
-                    self.assertNotIn(secret, result.stdout + result.stderr)
+                    self.assertNotIn(secret.removeprefix("KEY="), result.stdout + result.stderr)
 
     def test_secret_scan_allows_public_key_and_checksums(self):
         downloaded = self.root / "downloaded"
@@ -1019,14 +1021,20 @@ class SmokeTestScriptTests(unittest.TestCase):
             "CFBundleShortVersionString": "26.11.22.1",
             "CFBundleVersion": "26.11.22.1",
             "SUFeedURL": "https://example.invalid/appcast.xml",
-            "SUPublicEDKey": "fixture-public-key",
+            "SUPublicEDKey": TEST_PUBLIC_KEY,
+            "SUEnableAutomaticChecks": True,
+            "SUAutomaticallyUpdate": False,
+            "SUScheduledCheckInterval": 86400,
         }))
+        shutil.copy2(REPOSITORY / "Package.swift", self.root / "Package.swift")
         fixtures = self.root / "Tests/Fixtures"
         fixtures.mkdir(parents=True)
         (fixtures / "ExpectedSystemPrompt.txt").write_text("fixture prompt\n")
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.write_executable(self.bin / "codesign", "#!/bin/sh\nexit 0\n")
+        # Launch tests run a Python fixture. Real Mach-O validation is covered separately.
+        self.write_executable(self.bin / "lipo", "#!/bin/sh\necho arm64\n")
         self.state = self.root / "state"
         self.state.mkdir()
         self.addCleanup(self.cleanup_fixture_processes)
@@ -1045,7 +1053,10 @@ class SmokeTestScriptTests(unittest.TestCase):
             "LSMinimumSystemVersion": "26.0",
             "CFBundleIconFile": "Rusifikator.icns",
             "SUFeedURL": "https://example.invalid/appcast.xml",
-            "SUPublicEDKey": "fixture-public-key",
+            "SUPublicEDKey": TEST_PUBLIC_KEY,
+            "SUEnableAutomaticChecks": True,
+            "SUAutomaticallyUpdate": False,
+            "SUScheduledCheckInterval": 86400,
             "CFBundleShortVersionString": "26.11.22.1",
             "CFBundleVersion": "26.11.22.1",
         }))
@@ -1063,6 +1074,7 @@ class SmokeTestScriptTests(unittest.TestCase):
         env = dict(
             os.environ,
             HOME=str(self.home),
+            RUSIFIKATOR_SMOKE_STATIC_ONLY="0",
             PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
             FAKE_APP_SCENARIO=scenario,
             FAKE_APP_STATE=str(self.state),

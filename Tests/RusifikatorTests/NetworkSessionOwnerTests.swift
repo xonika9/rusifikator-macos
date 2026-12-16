@@ -885,7 +885,9 @@ private final class ControlledNetworkProtocol: URLProtocol, @unchecked Sendable 
         guard let target = target(authorization),
               let task = target.task,
               let delegate = task.delegate,
-              let currentURL = task.originalRequest?.url else { return }
+              var redirected = task.originalRequest,
+              let currentURL = redirected.url else { return }
+        redirected.url = url
         let response = HTTPURLResponse(
             url: currentURL,
             statusCode: 307,
@@ -896,7 +898,7 @@ private final class ControlledNetworkProtocol: URLProtocol, @unchecked Sendable 
             URLSession.shared,
             task: task,
             willPerformHTTPRedirection: response,
-            newRequest: URLRequest(url: url)
+            newRequest: redirected
         ) { _ in }
     }
     static func fail(authorization: String, error: URLError) {

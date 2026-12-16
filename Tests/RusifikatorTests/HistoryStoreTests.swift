@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import Synchronization
 import XCTest
 @testable import Rusifikator
 
@@ -526,9 +528,16 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertTrue(store.canRetryPersistence)
 
         await persistence.blockPersistCalls([2])
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = store.canRetryPersistence
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
         store.record(source: "Второй", result: "Результат")
         await persistence.waitForPersistCallCount(2)
 
+        XCTAssertTrue(changed.withLock { $0 })
         XCTAssertFalse(store.canRetryPersistence)
         store.retryPersistence()
         store.retryPersistence()

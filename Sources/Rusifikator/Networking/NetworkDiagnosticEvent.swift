@@ -80,6 +80,7 @@ struct NetworkDiagnosticFailure: Equatable, Sendable {
 enum NetworkDiagnosticOutcome: Equatable, Sendable {
     case success
     case missingAPIKey
+    case invalidAPIKey
     case invalidURL
     case unauthorized
     case forbidden
@@ -102,6 +103,7 @@ enum NetworkDiagnosticOutcome: Equatable, Sendable {
     init(_ error: APIError) {
         switch error {
         case .missingAPIKey: self = .missingAPIKey
+        case .invalidAPIKey: self = .invalidAPIKey
         case .invalidURL: self = .invalidURL
         case .unauthorized: self = .unauthorized
         case .forbidden: self = .forbidden
@@ -129,6 +131,7 @@ enum NetworkDiagnosticOutcome: Equatable, Sendable {
         switch self {
         case .success: "success"
         case .missingAPIKey: "missingAPIKey"
+        case .invalidAPIKey: "invalidAPIKey"
         case .invalidURL: "invalidURL"
         case .unauthorized: "unauthorized"
         case .forbidden: "forbidden"

@@ -7,6 +7,10 @@ final class CredentialStoreTests: XCTestCase {
     private var store: KeychainCredentialStore!
 
     override func setUpWithError() throws {
+        if ProcessInfo.processInfo.environment["RUSIFIKATOR_TEST_IN_MEMORY_KEYCHAIN"] == "1" {
+            store = makeStore(FailingKeychainBackend())
+            return
+        }
         let suffix = UUID().uuidString
         store = KeychainCredentialStore(
             service: "dev.gotacat.Rusifikator.tests.\(suffix)",

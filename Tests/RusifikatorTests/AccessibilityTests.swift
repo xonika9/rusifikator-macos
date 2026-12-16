@@ -51,7 +51,12 @@ final class AccessibilityTests: XCTestCase {
         )
         let title = "AccessibilitySettings-\(UUID().uuidString)"
         let (window, host) = makeTestWindow(
-            SettingsView(model: settings, updates: UpdateViewModel(), close: {}),
+            SettingsView(
+                model: settings,
+                updates: UpdateViewModel(),
+                presentation: .init(id: UUID()),
+                close: { _ in }
+            ),
             title: title
         )
         defer {
@@ -543,14 +548,17 @@ private struct AccessibilityCredentials: AsyncCredentialStoring {
 }
 
 private struct AccessibilityHistory: HistoryPersisting {
-    func load(maximumEntryCount: Int) async -> [HistoryEntry] { [] }
+    func load(maximumEntryCount: Int) async -> HistoryLoadResult { .loaded([]) }
     func persist(_ entries: [HistoryEntry], generation: Int) async throws {}
 }
 
 @MainActor
 private final class AccessibilityClipboard: ClipboardService {
     var values: [String] = []
-    func copy(_ text: String) { values.append(text) }
+    func copy(_ text: String) -> Bool {
+        values.append(text)
+        return true
+    }
 }
 
 @MainActor

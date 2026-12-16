@@ -365,6 +365,36 @@ final class SettingsStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testLaunchAgentRepairsAndRemovesOwnedPlistWithStaleExecutable() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let plistURL = directory.appendingPathComponent("login-item.plist")
+        let identifier = "dev.gotacat.Rusifikator"
+        let old = LaunchAgentLoginItemService(
+            plistURL: plistURL,
+            executableURL: URL(fileURLWithPath: "/Applications/Old.app/Contents/MacOS/Rusifikator"),
+            bundleIdentifier: identifier
+        )
+        let current = LaunchAgentLoginItemService(
+            plistURL: plistURL,
+            executableURL: URL(fileURLWithPath: "/Applications/Rusifikator.app/Contents/MacOS/Rusifikator"),
+            bundleIdentifier: identifier
+        )
+
+        try old.register()
+        XCTAssertEqual(current.status, .disabled)
+        try current.register()
+        XCTAssertEqual(current.status, .enabled)
+        XCTAssertEqual(old.status, .disabled)
+        try current.unregister()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plistURL.path))
+
+        try old.register()
+        try current.unregister()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plistURL.path))
+    }
+
+    @MainActor
     func testMainLoginItemLeavesForeignPlistUntouched() throws {
         let directory = makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
