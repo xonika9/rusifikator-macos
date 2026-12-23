@@ -23,14 +23,7 @@ struct EditorRequest: Equatable, Sendable {
 }
 
 protocol EditorAPIClient: Sendable {
-    func clean(_ request: EditorRequest) async throws -> String
     func clean(_ request: EditorRequest, onPreview: @escaping @Sendable (String) -> Void) async throws -> String
-}
-
-extension EditorAPIClient {
-    func clean(_ request: EditorRequest, onPreview: @escaping @Sendable (String) -> Void) async throws -> String {
-        try await clean(request)
-    }
 }
 
 struct OpenAIEditorAPIClient: EditorAPIClient {
@@ -38,10 +31,6 @@ struct OpenAIEditorAPIClient: EditorAPIClient {
 
     init(client: OpenAICompatibleClient = OpenAICompatibleClient()) {
         self.client = client
-    }
-
-    func clean(_ request: EditorRequest) async throws -> String {
-        try await clean(request, onPreview: { _ in })
     }
 
     func clean(_ request: EditorRequest, onPreview: @escaping @Sendable (String) -> Void) async throws -> String {
@@ -150,7 +139,6 @@ final class EditorViewModel {
         baseURL: URL,
         model: String,
         partialPreviewEnabled: Bool = false,
-        credentials override: (any AsyncCredentialStoring)? = nil,
         systemPrompt: String = FixedSystemPrompt.text
     ) {
         guard canSubmit else { return }
@@ -163,7 +151,7 @@ final class EditorViewModel {
         }
         let id = UUID()
         let sourceSnapshot = source
-        let credentials = override ?? self.credentials
+        let credentials = self.credentials
         activeRequestID = id
         previewText = ""
         let publication = PreviewPublication { [weak self] text in

@@ -909,6 +909,59 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertTrue(isDirectory.boolValue)
     }
 
+    func testSuccessfulInitialLoadRetryWithNoNewEntriesRestoresWithoutPersisting() async {
+        let stored = HistoryEntry(
+            source: "Сохранённый",
+            result: "Результат",
+            createdAt: Date(timeIntervalSince1970: 1)
+        )
+        let persistence = ControlledHistoryPersistence(entries: [stored])
+        await persistence.failLoadCalls([1])
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+        XCTAssertNotNil(store.persistenceErrorMessage)
+        XCTAssertTrue(store.canRetryPersistence)
+
+        store.retryPersistence()
+        await store.flushPendingPersistence()
+
+        XCTAssertEqual(store.entries, [stored])
+        XCTAssertNil(store.persistenceErrorMessage)
+        XCTAssertFalse(store.canRetryPersistence)
+        let persistCount = await persistence.persistCallCount()
+        XCTAssertEqual(persistCount, 0)
+    }
+
+    func testClearWaitsForInFlightRetryBeforeClearing() async throws {
+        let persistence = ControlledHistoryPersistence()
+        await persistence.failPersistCalls([1])
+        await persistence.blockPersistCalls([2])
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+
+        store.record(source: "Запись", result: "Готово")
+        await store.flushPendingPersistence()
+        XCTAssertTrue(store.canRetryPersistence)
+
+        store.retryPersistence()
+        await persistence.waitForPersistCallCount(2)
+
+        let clearTask = Task { try await store.clear() }
+        await allowLateResultsToArrive()
+        let callsBeforeRetryRelease = await persistence.persistCallCount()
+        XCTAssertEqual(callsBeforeRetryRelease, 2)
+
+        await persistence.releasePersistCall(2)
+        try await clearTask.value
+        await store.flushPendingPersistence()
+
+        XCTAssertTrue(store.entries.isEmpty)
+        let persisted = await persistence.persistedEntries()
+        XCTAssertTrue(persisted.isEmpty)
+        let finalCallCount = await persistence.persistCallCount()
+        XCTAssertEqual(finalCallCount, 3)
+    }
+
     private func temporaryFileURL() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("RusifikatorTests-\(UUID().uuidString)", isDirectory: true)

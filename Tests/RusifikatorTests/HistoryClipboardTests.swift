@@ -147,8 +147,7 @@ final class HistoryClipboardTests: XCTestCase {
         editor.source = "Исходный текст"
         editor.submit(
             baseURL: URL(string: "https://example.invalid")!,
-            model: "fixture",
-            credentials: FixedKeyCredentialStore()
+            model: "fixture"
         )
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         while editor.state != .success && ContinuousClock.now < deadline {

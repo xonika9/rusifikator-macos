@@ -10,6 +10,7 @@ protocol CredentialStore {
 enum CredentialStoreError: Error, Equatable, LocalizedError {
     case invalidProviderOrigin
     case providerOriginMismatch
+    case partialKeyDeletion
     case keychainFailure(OSStatus)
 
     var errorDescription: String? {
@@ -18,6 +19,8 @@ enum CredentialStoreError: Error, Equatable, LocalizedError {
             "Адрес провайдера должен быть корректным HTTPS-адресом без логина и пароля."
         case .providerOriginMismatch:
             "Адрес провайдера изменился. Введи и сохрани API-ключ заново."
+        case .partialKeyDeletion:
+            "API-ключ удалён, но не удалось очистить привязку адреса в Keychain. Повтори сброс."
         case let .keychainFailure(status):
             "Не удалось обратиться к Keychain (код \(status))."
         }
@@ -174,7 +177,11 @@ struct KeychainCredentialStore: CredentialStore {
     func deleteAPIKey() throws {
         // Delete the key before its origin binding so a key-deletion failure never leaves an unbound key.
         try deleteValue(account: apiKeyAccount)
-        try deleteValue(account: originAccount)
+        do {
+            try deleteValue(account: originAccount)
+        } catch {
+            throw CredentialStoreError.partialKeyDeletion
+        }
     }
 
     private func canonicalOrigin(for url: URL) throws -> String {

@@ -19,7 +19,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
 
@@ -41,20 +40,18 @@ final class EditorViewModelTests: XCTestCase {
 
     func testSubmitUsesImmutableSnapshotAndRejectsSecondSubmitWhileLoading() async {
         let client = ControlledEditorAPIClient()
-        let model = makeModel(client: client)
+        let model = makeModel(client: client, credentials: FixedKeyCredentialStore(key: "first-key"))
         model.source = "Первый текст"
 
         model.submit(
             baseURL: baseURL,
             model: "first-model",
             partialPreviewEnabled: true,
-            credentials: FixedKeyCredentialStore(key: "first-key"),
             systemPrompt: "first-system"
         )
         model.submit(
             baseURL: URL(string: "https://second.example")!,
             model: "second-model",
-            credentials: FixedKeyCredentialStore(key: "second-key"),
             systemPrompt: "second-system"
         )
 
@@ -86,7 +83,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
         guard await waitForCallCount(1, client: client) else { return }
@@ -114,7 +110,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
         guard await waitForCallCount(1, client: client) else { return }
@@ -145,7 +140,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
         guard await waitForCallCount(1, client: client) else { return }
@@ -218,7 +212,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
         guard await waitForCallCount(1, client: client) else { return }
@@ -242,7 +235,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
         guard await waitForCallCount(1, client: client) else { return }
@@ -270,7 +262,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
         guard await waitForCallCount(1, client: client) else { return }
@@ -299,7 +290,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model-a",
-            credentials: FixedKeyCredentialStore(key: "key-a"),
             systemPrompt: "system-a"
         )
         guard await waitForCallCount(1, client: client) else { return }
@@ -313,7 +303,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: URL(string: "https://other.example/v1")!,
             model: "model-b",
-            credentials: FixedKeyCredentialStore(key: "key-b"),
             systemPrompt: "system-b"
         )
         guard await waitForCallCount(2, client: client) else { return }
@@ -338,7 +327,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
         guard await waitForCallCount(1, client: client) else { return }
@@ -348,7 +336,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
         guard await waitForCallCount(2, client: client) else { return }
@@ -370,7 +357,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
         guard await waitForCallCount(1, client: client) else { return }
@@ -388,7 +374,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
         guard await waitForCallCount(2, client: client) else { return }
@@ -429,7 +414,6 @@ final class EditorViewModelTests: XCTestCase {
         clocked.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
         guard await waitForCallCount(1, client: client) else { return }
@@ -460,7 +444,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
         guard await waitForCallCount(1, client: client) else { return }
@@ -506,7 +489,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
         guard await waitForCallCount(1, client: client) else { return }
@@ -544,7 +526,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
         guard await waitForCallCount(1, client: client) else { return }
@@ -574,7 +555,6 @@ final class EditorViewModelTests: XCTestCase {
         model.submit(
             baseURL: baseURL,
             model: "model",
-            credentials: FixedKeyCredentialStore(key: "key"),
             systemPrompt: "system"
         )
         guard await waitForCallCount(1, client: client) else { return }
@@ -726,9 +706,14 @@ final class EditorViewModelTests: XCTestCase {
         let client = ControlledEditorAPIClient()
         let history = HistoryRecorderSpy()
         let clipboard = RecordingClipboard()
-        let model = makeModel(client: client, clipboard: clipboard, history: history)
+        let model = makeModel(
+            client: client,
+            credentials: FixedKeyCredentialStore(key: "key"),
+            clipboard: clipboard,
+            history: history
+        )
         model.source = "Исходник"
-        model.submit(baseURL: baseURL, model: "model", partialPreviewEnabled: true, credentials: FixedKeyCredentialStore(key: "key"))
+        model.submit(baseURL: baseURL, model: "model", partialPreviewEnabled: true)
         guard await waitForCallCount(1, client: client) else { return }
         await client.preview(call: 0, text: "сырой фрагмент")
         guard await waitUntil({ !model.previewText.isEmpty }) else {
@@ -752,14 +737,17 @@ final class EditorViewModelTests: XCTestCase {
 
     func testCancelledPreviewAndLatePublicationCannotReplaceNewOperation() async {
         let client = ControlledEditorAPIClient()
-        let model = makeModel(client: client)
+        let model = makeModel(
+            client: client,
+            credentials: FixedKeyCredentialStore(key: "key")
+        )
         model.source = "A"
-        model.submit(baseURL: baseURL, model: "A", partialPreviewEnabled: true, credentials: FixedKeyCredentialStore(key: "key"))
+        model.submit(baseURL: baseURL, model: "A", partialPreviewEnabled: true)
         guard await waitForCallCount(1, client: client) else { return }
         await client.preview(call: 0, text: "A")
         model.cancel()
         model.source = "B"
-        model.submit(baseURL: baseURL, model: "B", partialPreviewEnabled: true, credentials: FixedKeyCredentialStore(key: "key"))
+        model.submit(baseURL: baseURL, model: "B", partialPreviewEnabled: true)
         guard await waitForCallCount(2, client: client) else { return }
         await client.preview(call: 0, text: "late A")
         await client.succeed(call: 0, with: "late final A")
@@ -778,6 +766,7 @@ final class EditorViewModelTests: XCTestCase {
 
     private func makeModel(
         client: ControlledEditorAPIClient,
+        credentials: any AsyncCredentialStoring = FixedKeyCredentialStore(key: "key"),
         clipboard: RecordingClipboard = RecordingClipboard(),
         history: (any HistoryRecording)? = nil,
         clock: TestClock? = nil
@@ -785,6 +774,7 @@ final class EditorViewModelTests: XCTestCase {
         let clock = clock ?? TestClock()
         return EditorViewModel(
             apiClient: client,
+            credentials: credentials,
             clipboard: clipboard,
             history: history,
             now: { clock.now }
@@ -824,16 +814,12 @@ private actor ControlledEditorAPIClient: EditorAPIClient {
         CheckedContinuation<String, any Error>
     ] = []
 
-    func clean(_ request: EditorRequest) async throws -> String {
+    func clean(_ request: EditorRequest, onPreview: @escaping @Sendable (String) -> Void) async throws -> String {
         calls.append(request)
+        previews.append(onPreview)
         return try await withCheckedThrowingContinuation { continuation in
             continuations.append(continuation)
         }
-    }
-
-    func clean(_ request: EditorRequest, onPreview: @escaping @Sendable (String) -> Void) async throws -> String {
-        previews.append(onPreview)
-        return try await clean(request)
     }
 
     func preview(call index: Int, text: String) {

@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         scheduleUpdater: @escaping (@escaping @MainActor () -> Void) -> Task<Void, Never> = { operation in
             Task { @MainActor in operation() }
         },
+        editorNow: @escaping @Sendable () -> Date = { Date() },
         replyToTermination: @escaping (NSApplication, Bool) -> Void = { sender, allowed in
             sender.reply(toApplicationShouldTerminate: allowed)
         }
@@ -50,13 +51,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         self.replyToTermination = replyToTermination
         self.history = history
         let client = OpenAICompatibleClient(sessionOwner: networkSessions)
-        editor = EditorViewModel(apiClient: OpenAIEditorAPIClient(client: client), credentials: credentials, history: history)
+        editor = EditorViewModel(
+            apiClient: OpenAIEditorAPIClient(client: client),
+            credentials: credentials,
+            history: history,
+            now: editorNow
+        )
         settings = SettingsViewModel(store: settingsStore, credentials: credentials, connectionChecker: client, loginItem: loginItem)
         updates = UpdateViewModel()
         coordinator = PopoverCoordinator()
         super.init()
         coordinator.onSettingsPresentationBegan = { [weak self] in
-            self?.settings.beginSettingsPresentation()
+            self?.settings.hideAPIKey()
         }
         coordinator.onSettingsPresentationEnded = { [weak self] in
             self?.settings.endSettingsPresentation()
@@ -289,7 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         statusItem.menu = nil
     }
 
-    private func makeContextMenu() -> NSMenu {
+    func makeContextMenu() -> NSMenu {
         let menu = NSMenu()
 
         let header = NSMenuItem(

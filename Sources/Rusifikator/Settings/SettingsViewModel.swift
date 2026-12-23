@@ -74,8 +74,6 @@ final class SettingsViewModel {
     private(set) var isSaving = false
     private(set) var isShuttingDown = false
 
-    private(set) var currentAPIKey: String
-
     @ObservationIgnored
     private let store: SettingsStore
 
@@ -104,7 +102,6 @@ final class SettingsViewModel {
     @ObservationIgnored private var didRequestInitialCredentialLoad = false
     @ObservationIgnored private var activeWrite: CredentialWriteOperation?
     @ObservationIgnored private var saveWaiters: [CheckedContinuation<Void, Never>] = []
-    @ObservationIgnored private var settingsPresentationGeneration = 0
     @ObservationIgnored private var feedbackOrder = 0
     @ObservationIgnored private var loadMessageOrder = 0
     @ObservationIgnored private var loginItemMessageOrder = 0
@@ -129,7 +126,6 @@ final class SettingsViewModel {
         draftModel = store.model
         loginItemStatus = loginItem.status
 
-        currentAPIKey = ""
         draftAPIKey = ""
     }
 
@@ -174,8 +170,7 @@ final class SettingsViewModel {
         editor.submit(
             baseURL: values.url,
             model: values.model,
-            partialPreviewEnabled: store.partialPreviewEnabled,
-            credentials: credentials
+            partialPreviewEnabled: store.partialPreviewEnabled
         )
     }
 
@@ -184,7 +179,6 @@ final class SettingsViewModel {
         guard canChangeAppliedSettings else { return false }
         showsAPIKey = false
         let generation = draftGeneration
-        let presentationGeneration = settingsPresentationGeneration
         let partialPreviewEnabled = draftPartialPreviewEnabled
         let operation = CredentialWriteOperation()
         activeWrite = operation
@@ -211,7 +205,6 @@ final class SettingsViewModel {
             store.providerURLString = values.urlString
             store.model = values.model
             store.partialPreviewEnabled = partialPreviewEnabled
-            currentAPIKey = effectiveKey
             loadMessage = nil
             let unchanged = generation == draftGeneration
             if unchanged {
@@ -224,9 +217,7 @@ final class SettingsViewModel {
             if unchanged {
                 saveSuccessOrder = nextFeedbackOrder()
             }
-            return unchanged
-                && !isShuttingDown
-                && presentationGeneration == settingsPresentationGeneration
+            return unchanged && !isShuttingDown
         } catch {
             failSave(error)
             return false
@@ -293,7 +284,6 @@ final class SettingsViewModel {
         do {
             try await credentials.deleteAPIKey(operation: operation)
             store.reset()
-            currentAPIKey = ""
             let unchanged = generation == draftGeneration
             let keyUnchanged = keyGeneration == draftAPIKeyGeneration
             if unchanged {
@@ -310,6 +300,10 @@ final class SettingsViewModel {
                 saveSuccessOrder = nextFeedbackOrder()
             }
         } catch {
+            if error as? CredentialStoreError == .partialKeyDeletion,
+               keyGeneration == draftAPIKeyGeneration {
+                draftAPIKey = ""
+            }
             failSave(error)
         }
     }
@@ -327,13 +321,7 @@ final class SettingsViewModel {
         reloadCredential()
     }
 
-    func beginSettingsPresentation() {
-        settingsPresentationGeneration += 1
-        showsAPIKey = false
-    }
-
     func endSettingsPresentation() {
-        settingsPresentationGeneration += 1
         showsAPIKey = false
         if saveState == .success {
             saveState = .idle
@@ -389,7 +377,6 @@ final class SettingsViewModel {
             self.loadTask = nil
             switch outcome {
             case let .success(key):
-                self.currentAPIKey = key
                 self.loadMessage = nil
                 if self.draftAPIKeyGeneration == keyGeneration,
                    let origin, self.providerOrigin(for: self.draftProviderURL) == origin {
@@ -397,7 +384,6 @@ final class SettingsViewModel {
                     self.bindDraftKeyToCurrentOrigin()
                 }
             case let .failure(error):
-                self.currentAPIKey = ""
                 self.loadMessage = Self.userMessage(for: error)
                 self.loadMessageOrder = self.nextFeedbackOrder()
             }

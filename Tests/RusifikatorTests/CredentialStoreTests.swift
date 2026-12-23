@@ -206,6 +206,36 @@ final class CredentialStoreTests: XCTestCase {
         }
     }
 
+    func testOriginDeletionFailureAfterKeyDeletionThrowsPartialKeyDeletionAndAllowsRetry() throws {
+        let backend = FailingKeychainBackend()
+        let store = makeStore(backend)
+        let providerURL = try XCTUnwrap(URL(string: "https://trusted.example/v1"))
+        try store.saveAPIKey("bound-secret", for: providerURL)
+
+        backend.failNextDelete(for: "test-origin")
+
+        XCTAssertThrowsError(try store.deleteAPIKey()) { error in
+            XCTAssertEqual(error as? CredentialStoreError, .partialKeyDeletion)
+        }
+        XCTAssertNil(try store.apiKey(for: providerURL))
+
+        XCTAssertNoThrow(try store.deleteAPIKey())
+        XCTAssertTrue(backend.snapshot.isEmpty)
+    }
+
+    func testIDNProviderHostsAcceptLettersAndRejectSymbols() throws {
+        let backend = FailingKeychainBackend()
+        let store = makeStore(backend)
+        let cyrillicURL = try XCTUnwrap(URL(string: "https://пример.рф/v1"))
+        try store.saveAPIKey("idn-secret", for: cyrillicURL)
+        XCTAssertEqual(try store.apiKey(for: cyrillicURL), "idn-secret")
+
+        let symbolURL = try XCTUnwrap(URL(string: "https://тест★.рф/v1"))
+        XCTAssertThrowsError(try store.saveAPIKey("idn-secret", for: symbolURL)) { error in
+            XCTAssertEqual(error as? CredentialStoreError, .invalidProviderOrigin)
+        }
+    }
+
     private func makeStore(_ backend: FailingKeychainBackend) -> KeychainCredentialStore {
         KeychainCredentialStore(
             service: "test-service",

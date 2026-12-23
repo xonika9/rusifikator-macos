@@ -93,7 +93,6 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(model.saveState, .success)
         let existingKey = try await credentials.apiKey(for: originalURL)
         XCTAssertEqual(existingKey, "existing-secret")
-        XCTAssertEqual(model.currentAPIKey, "existing-secret")
         XCTAssertEqual(model.draftAPIKey, "existing-secret")
     }
 
@@ -141,7 +140,6 @@ final class SettingsViewModelTests: XCTestCase {
         await model.waitForInitialLoad()
 
         XCTAssertEqual(model.draftAPIKey, "")
-        XCTAssertEqual(model.currentAPIKey, "")
         XCTAssertEqual(
             model.loadMessage,
             CredentialStoreError.providerOriginMismatch.localizedDescription
@@ -166,7 +164,6 @@ final class SettingsViewModelTests: XCTestCase {
         await allowLateResultsToArrive()
         let initialReads = await credentials.readCount
         XCTAssertEqual(initialReads, 0)
-        XCTAssertEqual(model.currentAPIKey, "")
         XCTAssertEqual(model.draftAPIKey, "")
 
         model.settingsDidAppear()
@@ -174,7 +171,6 @@ final class SettingsViewModelTests: XCTestCase {
 
         let readsAfterAppear = await credentials.readCount
         XCTAssertEqual(readsAfterAppear, 1)
-        XCTAssertEqual(model.currentAPIKey, "stored-secret")
         XCTAssertEqual(model.draftAPIKey, "stored-secret")
 
         model.settingsDidAppear()
@@ -207,7 +203,6 @@ final class SettingsViewModelTests: XCTestCase {
 
         await credentials.finishRead(0, key: "stored-key")
         await model.waitForInitialLoad()
-        XCTAssertEqual(model.currentAPIKey, "stored-key")
         XCTAssertEqual(model.draftAPIKey, "stored-key")
 
         model.settingsDidAppear()
@@ -232,7 +227,7 @@ final class SettingsViewModelTests: XCTestCase {
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
         let editorClient = RecordingEditorAPIClient()
-        let editor = EditorViewModel(apiClient: editorClient, clipboard: AlwaysSuccessClipboard())
+        let editor = EditorViewModel(apiClient: editorClient, credentials: credentials, clipboard: AlwaysSuccessClipboard())
         editor.source = "Расшифровка"
         await allowLateResultsToArrive()
         let readsBeforeSubmit = await credentials.readCount
@@ -245,7 +240,6 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(readsAfterSubmit, 1)
         let request = await editorClient.recordedCalls().first
         XCTAssertEqual(request?.apiKey, "stored-secret")
-        XCTAssertEqual(model.currentAPIKey, "")
         XCTAssertEqual(model.draftAPIKey, "")
     }
 
@@ -275,7 +269,6 @@ final class SettingsViewModelTests: XCTestCase {
 
         model.draftProviderURL = "https://other.example/v1"
         XCTAssertEqual(model.draftAPIKey, "current-secret")
-        XCTAssertEqual(model.currentAPIKey, "current-secret")
     }
 
     func testCheckRejectsKeyBoundToDifferentProviderOrigin() async {
@@ -542,7 +535,7 @@ final class SettingsViewModelTests: XCTestCase {
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
         let editorClient = RecordingEditorAPIClient()
-        let editor = EditorViewModel(apiClient: editorClient, clipboard: AlwaysSuccessClipboard())
+        let editor = EditorViewModel(apiClient: editorClient, credentials: credentials, clipboard: AlwaysSuccessClipboard())
         editor.source = "Расшифровка"
 
         let replacementURL = URL(string: "https://replacement.example/v1")!
@@ -583,7 +576,7 @@ final class SettingsViewModelTests: XCTestCase {
             await model.waitForInitialLoad()
 
             let editorClient = RecordingEditorAPIClient()
-            let editor = EditorViewModel(apiClient: editorClient, clipboard: AlwaysSuccessClipboard())
+            let editor = EditorViewModel(apiClient: editorClient, credentials: credentials, clipboard: AlwaysSuccessClipboard())
             editor.source = "Исходный текст"
 
             store.providerURLString = testCase.url
@@ -680,7 +673,7 @@ final class SettingsViewModelTests: XCTestCase {
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
         let editorClient = RecordingEditorAPIClient()
-        let editor = EditorViewModel(apiClient: editorClient, clipboard: AlwaysSuccessClipboard())
+        let editor = EditorViewModel(apiClient: editorClient, credentials: credentials, clipboard: AlwaysSuccessClipboard())
         editor.source = "Расшифровка"
 
         store.providerURLString = "https://attacker.example/v1"
@@ -947,7 +940,6 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(model.draftProviderURL, SettingsStore.defaultProviderURLString)
         XCTAssertEqual(model.draftModel, SettingsStore.defaultModel)
         XCTAssertEqual(model.draftAPIKey, "")
-        XCTAssertEqual(model.currentAPIKey, "")
         XCTAssertFalse(model.draftPartialPreviewEnabled)
         let key = try await credentials.apiKey(for: URL(string: "https://saved.example/")!)
         XCTAssertNil(key)
@@ -983,7 +975,6 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(model.draftModel, "edited/model")
         XCTAssertEqual(model.draftProviderURL, SettingsStore.defaultProviderURLString)
         XCTAssertEqual(model.draftAPIKey, "")
-        XCTAssertEqual(model.currentAPIKey, "")
         XCTAssertEqual(model.saveState, .idle)
         XCTAssertEqual(store.model, SettingsStore.defaultModel)
         let storedAfterReset = await credentials.storedKey()
@@ -1021,7 +1012,6 @@ final class SettingsViewModelTests: XCTestCase {
         await reset.value
 
         XCTAssertEqual(model.draftAPIKey, "new-secret")
-        XCTAssertEqual(model.currentAPIKey, "")
         XCTAssertEqual(model.draftProviderURL, SettingsStore.defaultProviderURLString)
         XCTAssertEqual(model.saveState, .idle)
         let storedAfterReset = await credentials.storedKey()
@@ -1062,7 +1052,6 @@ final class SettingsViewModelTests: XCTestCase {
 
         XCTAssertEqual(model.draftProviderURL, "https://other.example/v1")
         XCTAssertEqual(model.draftAPIKey, "")
-        XCTAssertEqual(model.currentAPIKey, "")
         XCTAssertEqual(model.saveState, .idle)
         XCTAssertEqual(store.providerURLString, SettingsStore.defaultProviderURLString)
 
@@ -1102,7 +1091,6 @@ final class SettingsViewModelTests: XCTestCase {
 
         XCTAssertEqual(model.draftProviderURL, "https://other.example/v1")
         XCTAssertEqual(model.draftAPIKey, "new-secret")
-        XCTAssertEqual(model.currentAPIKey, "")
         XCTAssertEqual(store.providerURLString, SettingsStore.defaultProviderURLString)
 
         model.draftProviderURL = SettingsStore.defaultProviderURLString
@@ -1161,9 +1149,39 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(model.draftProviderURL, "https://saved.example/v1")
         XCTAssertEqual(model.draftModel, "saved/model")
         XCTAssertEqual(model.draftAPIKey, "saved-secret")
-        XCTAssertEqual(model.currentAPIKey, "saved-secret")
         let storedKey = await credentials.storedKey()
         XCTAssertEqual(storedKey, "saved-secret")
+    }
+
+    func testPartialResetDeletionClearsStaleDraftKeyAndShowsRetryMessage() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = SettingsStore(defaults: defaults)
+        store.providerURLString = "https://saved.example/v1"
+        store.model = "saved/model"
+        let savedURL = URL(string: "https://saved.example/v1")!
+        let credentials = RecordingResetCredentials(key: "saved-secret", for: savedURL)
+        let model = SettingsViewModel(
+            store: store,
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        model.settingsDidAppear()
+        await model.waitForInitialLoad()
+        XCTAssertEqual(model.draftAPIKey, "saved-secret")
+
+        let reset = Task { await model.reset() }
+        guard await credentials.waitForDelete() else { return }
+        await credentials.failDelete(with: CredentialStoreError.partialKeyDeletion)
+        await reset.value
+
+        XCTAssertEqual(model.draftAPIKey, "")
+        XCTAssertEqual(
+            model.saveState,
+            .failure(CredentialStoreError.partialKeyDeletion.localizedDescription)
+        )
+        XCTAssertEqual(store.providerURLString, "https://saved.example/v1")
     }
 
     func testDiscardRestoresAppliedSettingsAndCredential() async throws {
@@ -1198,7 +1216,6 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(model.draftProviderURL, "https://saved.example/v1")
         XCTAssertEqual(model.draftModel, "saved/model")
         XCTAssertEqual(model.draftAPIKey, "saved-secret")
-        XCTAssertEqual(model.currentAPIKey, "saved-secret")
         XCTAssertEqual(model.connectionState, .idle)
         XCTAssertEqual(model.saveState, .idle)
     }
@@ -1224,7 +1241,7 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertTrue(model.isSaving)
         XCTAssertFalse(model.canCheckConnection)
         let editorClient = RecordingEditorAPIClient()
-        let editor = EditorViewModel(apiClient: editorClient, clipboard: AlwaysSuccessClipboard())
+        let editor = EditorViewModel(apiClient: editorClient, credentials: credentials, clipboard: AlwaysSuccessClipboard())
         editor.source = "Source"
         model.submit(editor)
         model.discardDraftChanges()
@@ -1245,7 +1262,6 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(store.providerURLString, "https://saved.example/v1")
         XCTAssertEqual(store.model, "saved/model")
         XCTAssertTrue(store.partialPreviewEnabled)
-        XCTAssertEqual(model.currentAPIKey, "saved-key")
         XCTAssertEqual(model.draftProviderURL, "https://new.example/v1")
         XCTAssertEqual(model.draftModel, "new/model")
         XCTAssertFalse(model.draftPartialPreviewEnabled)
@@ -1269,7 +1285,6 @@ final class SettingsViewModelTests: XCTestCase {
         await credentials.finishRead(0, key: "old-applied")
         await model.waitForInitialLoad()
         XCTAssertEqual(model.draftAPIKey, "new-draft")
-        XCTAssertEqual(model.currentAPIKey, "old-applied")
         model.discardDraftChanges()
         guard await credentials.waitForReads(2) else { return }
         model.draftAPIKey = "after-discard"
@@ -1298,7 +1313,6 @@ final class SettingsViewModelTests: XCTestCase {
         await credentials.finishRead(0, key: "stored-key")
         await model.waitForInitialLoad()
 
-        XCTAssertEqual(model.currentAPIKey, "stored-key")
         XCTAssertEqual(model.draftAPIKey, "stored-key")
         model.checkConnection()
         guard await waitForConnectionState(.success, model: model) else { return }
@@ -1326,7 +1340,6 @@ final class SettingsViewModelTests: XCTestCase {
             await model.waitForInitialLoad()
 
             XCTAssertEqual(model.draftAPIKey, "fresh-key")
-            XCTAssertEqual(model.currentAPIKey, "fresh-key")
             XCTAssertEqual(model.draftModel, "edited/model")
             XCTAssertTrue(model.draftPartialPreviewEnabled)
             XCTAssertEqual(store.model, SettingsStore.defaultModel)
@@ -1354,7 +1367,6 @@ final class SettingsViewModelTests: XCTestCase {
         await model.waitForInitialLoad()
 
         XCTAssertEqual(model.draftAPIKey, "")
-        XCTAssertEqual(model.currentAPIKey, "stored-key")
     }
 
     func testPendingCredentialLoadDoesNotFillKeyIntoDifferentProviderOrigin() async {
@@ -1372,7 +1384,6 @@ final class SettingsViewModelTests: XCTestCase {
         await model.waitForInitialLoad()
 
         XCTAssertEqual(model.draftAPIKey, "")
-        XCTAssertEqual(model.currentAPIKey, "original-key")
         model.checkConnection()
         guard await waitForConnectionState(.success, model: model) else { return }
         let call = await checker.recordedCall()
@@ -1411,7 +1422,7 @@ final class SettingsViewModelTests: XCTestCase {
         await flush.value
         XCTAssertFalse(close)
         XCTAssertEqual(store.model, "saved/model")
-        XCTAssertEqual(model.currentAPIKey, "saved-key")
+        XCTAssertEqual(model.draftAPIKey, "saved-key")
         XCTAssertTrue(finished)
     }
 
@@ -1430,7 +1441,6 @@ final class SettingsViewModelTests: XCTestCase {
         await credentials.finishRead(1, key: "fresh")
         await model.waitForInitialLoad()
         XCTAssertEqual(model.draftAPIKey, "fresh")
-        XCTAssertEqual(model.currentAPIKey, "fresh")
     }
 
     func testReadOnlySaveCannotApplyAfterShutdownOrCancellation() async {
@@ -1464,7 +1474,6 @@ final class SettingsViewModelTests: XCTestCase {
             XCTAssertFalse(close)
             XCTAssertEqual(store.providerURLString, SettingsStore.defaultProviderURLString)
             XCTAssertEqual(store.model, SettingsStore.defaultModel)
-            XCTAssertEqual(model.currentAPIKey, "original-key")
             XCTAssertEqual(model.draftProviderURL, "https://liteapi.gotacat.dev/v1")
             XCTAssertEqual(model.draftModel, "unstarted/model")
             XCTAssertEqual(model.draftAPIKey, "")
@@ -1521,7 +1530,6 @@ final class SettingsViewModelTests: XCTestCase {
             await model.waitForInitialLoad()
 
             XCTAssertEqual(model.draftAPIKey, "stored-secret")
-            XCTAssertEqual(model.currentAPIKey, "stored-secret")
             assertSecureFieldShown(model)
         }
     }
@@ -1610,7 +1618,6 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(coordinator.page, .settings)
         XCTAssertEqual(coordinator.settingsPresentation, reopened)
         XCTAssertEqual(SettingsStore(defaults: defaults).model, "saved/model")
-        XCTAssertEqual(model.currentAPIKey, "saved-key")
         XCTAssertEqual(model.draftModel, "saved/model")
         XCTAssertEqual(model.draftAPIKey, "saved-key")
         assertSecureFieldShown(model)
@@ -1693,7 +1700,7 @@ final class SettingsViewModelTests: XCTestCase {
         }
         XCTAssertNil(coordinator.settingsPresentation)
         assertSecureFieldShown(model)
-        XCTAssertEqual(model.currentAPIKey, "saved-key")
+        XCTAssertEqual(model.draftAPIKey, "saved-key")
     }
 
     func testReturningToSettingsAfterDelayedReadRendersSecureAPIKeyField() async throws {
@@ -1789,7 +1796,7 @@ final class SettingsViewModelTests: XCTestCase {
             connectionChecker: ControlledConnectionChecker(),
             loginItem: LoginItemController(service: FakeSettingsLoginItemService())
         )
-        model.beginSettingsPresentation()
+        model.hideAPIKey()
         model.draftAPIKey = "fresh-secret"
         let saved = await model.save()
         XCTAssertTrue(saved)
@@ -1825,7 +1832,7 @@ final class SettingsViewModelTests: XCTestCase {
         to model: SettingsViewModel
     ) {
         coordinator.onSettingsPresentationBegan = { [weak model] in
-            model?.beginSettingsPresentation()
+            model?.hideAPIKey()
         }
         coordinator.onSettingsPresentationEnded = { [weak model] in
             model?.endSettingsPresentation()
@@ -2010,7 +2017,7 @@ private actor ControlledConnectionChecker: ConnectionChecking {
 private actor RecordingEditorAPIClient: EditorAPIClient {
     private var calls: [EditorRequest] = []
 
-    func clean(_ request: EditorRequest) async throws -> String {
+    func clean(_ request: EditorRequest, onPreview: @escaping @Sendable (String) -> Void) async throws -> String {
         calls.append(request)
         return "Готово"
     }
@@ -2036,7 +2043,7 @@ private actor PausedEditorAPIClient: EditorAPIClient {
     private var calls: [EditorRequest] = []
     private var continuations: [CheckedContinuation<String, any Error>] = []
 
-    func clean(_ request: EditorRequest) async throws -> String {
+    func clean(_ request: EditorRequest, onPreview: @escaping @Sendable (String) -> Void) async throws -> String {
         calls.append(request)
         return try await withCheckedThrowingContinuation { continuation in
             continuations.append(continuation)

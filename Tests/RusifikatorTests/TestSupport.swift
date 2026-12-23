@@ -71,7 +71,7 @@ struct AlwaysSuccessClipboard: ClipboardService {
 struct ImmediateSuccessEditorAPI: EditorAPIClient {
     let result: String
 
-    func clean(_ request: EditorRequest) async throws -> String {
+    func clean(_ request: EditorRequest, onPreview: @escaping @Sendable (String) -> Void) async throws -> String {
         result
     }
 }

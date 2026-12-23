@@ -248,6 +248,59 @@ final class AppLaunchTests: XCTestCase {
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
     }
 
+    func testPopoverIdleResetWiringClearsEditorAfterTwoMinutes() {
+        let clock = Mutex(Date(timeIntervalSince1970: 1_000))
+        let delegate = makeDelegate(editorNow: { clock.withLock { $0 } })
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        delegate.editor.source = "Старая расшифровка"
+
+        delegate.popoverDidClose(Notification(name: NSPopover.didCloseNotification))
+        clock.withLock { $0 = $0.addingTimeInterval(121) }
+        delegate.popoverWillShow(Notification(name: NSPopover.willShowNotification))
+
+        XCTAssertEqual(delegate.editor.source, "")
+        XCTAssertEqual(delegate.editor.state, .empty)
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+    }
+
+    func testUpdaterReportsForwardToViewModelAndStopAfterTermination() {
+        let scheduler = LaunchScheduler()
+        var deliverReport: ((UpdateReport) -> Void)?
+        let delegate = makeDelegate(
+            makeUpdater: { report in
+                deliverReport = report
+                return LaunchUpdater()
+            },
+            scheduler: scheduler
+        )
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        scheduler.run()
+
+        deliverReport?(.foundUpdate(version: "26.12.23.1"))
+        XCTAssertEqual(delegate.updates.state, .available(version: "26.12.23.1"))
+
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        deliverReport?(.noUpdateFound)
+        XCTAssertEqual(delegate.updates.state, .available(version: "26.12.23.1"))
+    }
+
+    func testStatusItemContextMenuHasSettingsAndQuitWired() {
+        let delegate = makeDelegate()
+        let menu = delegate.makeContextMenu()
+
+        let settingsItem = menu.items.first { $0.title == "Настройки…" }
+        XCTAssertNotNil(settingsItem)
+        XCTAssertTrue(settingsItem?.isEnabled == true)
+        XCTAssertTrue(settingsItem?.target === delegate)
+        XCTAssertEqual(settingsItem?.action, NSSelectorFromString("contextSettings"))
+
+        let quitItem = menu.items.first { $0.title == "Выход" }
+        XCTAssertNotNil(quitItem)
+        XCTAssertTrue(quitItem?.isEnabled == true)
+        XCTAssertTrue(quitItem?.target === delegate)
+        XCTAssertEqual(quitItem?.action, NSSelectorFromString("contextQuit"))
+    }
+
     func testPopoverCloseAndNavigationHideAPIKeyAndReopenCreatesNewPresentation() throws {
         let app = NSApplication.shared
         let delegate = makeDelegate()
@@ -343,6 +396,7 @@ final class AppLaunchTests: XCTestCase {
         credentials suppliedCredentials: any CredentialStore & Sendable = LaunchCredentials(),
         makeUpdater: @escaping (@escaping (UpdateReport) -> Void) -> any UpdateStarting = { _ in LaunchUpdater() },
         scheduler: LaunchScheduler? = nil,
+        editorNow: @escaping @Sendable () -> Date = { Date() },
         history suppliedHistory: HistoryStore? = nil,
         replyToTermination: @escaping (NSApplication, Bool) -> Void = { _, _ in
             XCTFail("Unexpected termination reply")
@@ -362,6 +416,7 @@ final class AppLaunchTests: XCTestCase {
                 loginItem: loginItem,
                 makeUpdater: makeUpdater,
                 scheduleUpdater: scheduler.schedule,
+                editorNow: editorNow,
                 replyToTermination: replyToTermination
             )
         }
@@ -371,6 +426,7 @@ final class AppLaunchTests: XCTestCase {
             settingsStore: settingsStore,
             loginItem: loginItem,
             makeUpdater: makeUpdater,
+            editorNow: editorNow,
             replyToTermination: replyToTermination
         )
     }

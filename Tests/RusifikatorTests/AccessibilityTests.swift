@@ -542,7 +542,7 @@ private final class AccessibilityFlag {
 }
 
 private struct AccessibilityFailingAPI: EditorAPIClient {
-    func clean(_ request: EditorRequest) async throws -> String {
+    func clean(_ request: EditorRequest, onPreview: @escaping @Sendable (String) -> Void) async throws -> String {
         throw AccessibilityProbeError.failed
     }
 }

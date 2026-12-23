@@ -835,7 +835,6 @@ private actor ResultSurfaceAPI: EditorAPIClient {
     private var continuation: CheckedContinuation<String, any Error>?
     private var deliver: (@Sendable (String) -> Void)?
     var isWaiting: Bool { continuation != nil }
-    func clean(_ request: EditorRequest) async throws -> String { try await clean(request, onPreview: { _ in }) }
     func clean(_ request: EditorRequest, onPreview: @escaping @Sendable (String) -> Void) async throws -> String {
         deliver = onPreview
         return try await withCheckedThrowingContinuation { continuation = $0 }
