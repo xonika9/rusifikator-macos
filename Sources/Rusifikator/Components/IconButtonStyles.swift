@@ -57,19 +57,24 @@ struct QuietIconButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .foregroundStyle(
-                    isHovering || configuration.isPressed
-                        ? AppTheme.text
-                        : AppTheme.textSoft
-                )
+                .foregroundStyle(iconColor)
                 .background {
                     IconButtonHighlight(
-                        isHovering: isHovering,
-                        isPressed: configuration.isPressed
+                        isHovering: isHovering && isEnabled,
+                        isPressed: configuration.isPressed && isEnabled
                     )
                 }
                 .pointerStyle(isEnabled ? .link : nil)
                 .onHover { isHovering = $0 }
+        }
+
+        private var iconColor: Color {
+            guard isEnabled else {
+                return AppTheme.textFaint
+            }
+            return isHovering || configuration.isPressed
+                ? AppTheme.text
+                : AppTheme.textSoft
         }
     }
 }
@@ -93,8 +98,8 @@ struct FloatingIconButtonStyle: ButtonStyle {
                 .foregroundStyle(iconColor)
                 .background {
                     IconButtonHighlight(
-                        isHovering: isHovering,
-                        isPressed: configuration.isPressed
+                        isHovering: isHovering && isEnabled,
+                        isPressed: configuration.isPressed && isEnabled
                     )
                 }
                 .background {

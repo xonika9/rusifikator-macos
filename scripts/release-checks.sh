@@ -10,6 +10,7 @@ step() {
 
 step "no secrets in the working tree"
 set +e
+# Only file names (-l) may leave the scanner so matched secrets never reach terminal logs.
 secret_hits=$(git -C "$release_repo_root" grep -lIE --untracked \
   -e '-----BEGIN [A-Z ]*PRIVATE KEY' \
   -e '(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}' \
@@ -55,7 +56,7 @@ step "package"
 "$release_repo_root/scripts/package-app.sh"
 
 step "smoke test"
-"$release_repo_root/scripts/smoke-test-app.sh" "$app_path"
+RUSIFIKATOR_SMOKE_STATIC_ONLY=0 "$release_repo_root/scripts/smoke-test-app.sh" "$app_path"
 
 step "release artifacts"
 "$release_repo_root/scripts/build-release-artifacts.sh"

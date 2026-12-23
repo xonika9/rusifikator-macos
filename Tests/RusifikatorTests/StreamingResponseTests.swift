@@ -100,6 +100,7 @@ final class StreamingResponseTests: XCTestCase {
             .init("multiple surrogate pairs", payload: #"{"choices":[{"index":0,"delta":{"content":"\ud83d\ude00\ud83c\uddf7\ud83c\uddfa"}}]}"#, expected: .text("base😀🇷🇺")),
             .init("raw multibyte content", payload: #"{"choices":[{"index":0,"delta":{"content":"Привет 👋"}}]}"#, expected: .text("baseПривет 👋")),
             .init("escaped mix content", payload: #"{"choices":[{"index":0,"delta":{"content":"a\nb\"c\\d\u041F\ud83d\udc4b"}}]}"#, expected: .text("basea\nb\"c\\dП👋")),
+            .init("escaped three-byte Unicode punctuation", payload: #"{"choices":[{"index":0,"delta":{"content":"\u2014\u201c\u2026\u201d\u20bd"}}]}"#, expected: .text("base—“…”₽")),
             .init("escaped NUL and controls", payload: #"{"choices":[{"index":0,"delta":{"content":"x\u0000y\u0008\u000c"}}]}"#, expected: .text("basex\u{0}y\u{8}\u{c}")),
             .init(
                 "numbers in ignored fields",

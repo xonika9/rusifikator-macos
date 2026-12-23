@@ -12,7 +12,12 @@ enum UpdateState: Equatable, Sendable {
 @MainActor
 protocol UpdateChecking: AnyObject {
     var canCheckForUpdates: Bool { get }
+    var isSessionInProgress: Bool { get }
     func checkForUpdates()
+}
+
+extension UpdateChecking {
+    var isSessionInProgress: Bool { false }
 }
 
 @MainActor

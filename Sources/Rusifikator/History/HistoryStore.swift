@@ -69,13 +69,16 @@ final class HistoryStore: HistoryRecording {
         activeRetryOperation != nil
     }
 
+    var canClear: Bool {
+        initialLoadResolved && !entries.isEmpty
+    }
+
     @ObservationIgnored
     private let persistence: any HistoryPersisting
 
     @ObservationIgnored
     private var initialLoadTask: Task<Void, Never>?
 
-    @ObservationIgnored
     private var initialLoadResolved = false
 
     @ObservationIgnored
@@ -415,7 +418,8 @@ final class HistoryStore: HistoryRecording {
     private func performClear(
         clearedEntryIDs: Set<HistoryEntry.ID>
     ) async -> PersistenceOutcome {
-        let (outcome, generation) = await performManagedWrite([])
+        let survivingEntries = entries.filter { !clearedEntryIDs.contains($0.id) }
+        let (outcome, generation) = await performManagedWrite(survivingEntries)
         guard outcome == .success else {
             markPersistenceFailure(
                 .clearInitial(clearedEntryIDs: clearedEntryIDs)
@@ -424,7 +428,7 @@ final class HistoryStore: HistoryRecording {
         }
 
         entries.removeAll { clearedEntryIDs.contains($0.id) }
-        guard generation != persistenceGeneration || !entries.isEmpty else {
+        guard generation != persistenceGeneration || entries != survivingEntries else {
             clearPersistenceFailure()
             return .success
         }

@@ -218,17 +218,16 @@ struct OpenAICompatibleClient: Sendable {
                     do {
                         return try await transfer.load(lease: lease)
                     } catch let error as URLError where error.code == .secureConnectionFailed {
+                        // Retry TLS handshake failure only when no transport progress was observed.
                         guard !transfer.hadTransportProgress else {
                             throw APIError.transport(requestCode: requestCode)
                         }
                         guard canRetrySecureConnectionFailure else {
                             throw error
                         }
-                        guard Self.retryTimeout(
-                            totalTimeout: timeoutInterval,
-                            elapsed: Self.elapsedSeconds(from: startedAt, to: clock.now),
-                            retryDelay: Self.secureConnectionRetryDelay
-                        ) != nil else {
+                        guard clock.now.advanced(
+                            by: .seconds(Self.secureConnectionRetryDelay)
+                        ) < deadline else {
                             throw error
                         }
                         canRetrySecureConnectionFailure = false
@@ -259,15 +258,6 @@ struct OpenAICompatibleClient: Sendable {
         to end: ContinuousClock.Instant
     ) -> Int {
         Int(elapsedSeconds(from: start, to: end) * 1_000)
-    }
-
-    static func retryTimeout(
-        totalTimeout: TimeInterval,
-        elapsed: TimeInterval,
-        retryDelay: TimeInterval
-    ) -> TimeInterval? {
-        let remaining = totalTimeout - elapsed - retryDelay
-        return remaining > 0 ? remaining : nil
     }
 
     func checkConnection(
@@ -394,6 +384,9 @@ struct OpenAICompatibleClient: Sendable {
 
         let stripped: String
         if first == "\"", last == "\"" {
+            guard straightQuotesWrapWholeString(trimmed) else {
+                return trimmed
+            }
             stripped = String(trimmed.dropFirst().dropLast())
         } else if first == "“", last == "”" {
             guard typographicQuotesWrapWholeString(trimmed) else {
@@ -407,6 +400,58 @@ struct OpenAICompatibleClient: Sendable {
         return stripped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? ""
             : stripped
+    }
+
+    private static func straightQuotesWrapWholeString(_ value: String) -> Bool {
+        var depth = 0
+        var index = value.startIndex
+        var previous: Character?
+        var previousWasOpeningQuote = false
+
+        while index < value.endIndex {
+            let character = value[index]
+            let nextIndex = value.index(after: index)
+            if character == "\"" {
+                let isLast = nextIndex == value.endIndex
+                let isOpening: Bool
+                if isLast {
+                    isOpening = false
+                } else if let previous {
+                    isOpening = previousWasOpeningQuote
+                        || previous.isWhitespace
+                        || isStraightQuoteOpeningBoundary(previous)
+                } else {
+                    isOpening = true
+                }
+
+                if isOpening {
+                    depth += 1
+                    previousWasOpeningQuote = true
+                } else {
+                    depth -= 1
+                    previousWasOpeningQuote = false
+                    if depth < 0 {
+                        return false
+                    }
+                    if depth == 0 {
+                        return isLast
+                    }
+                }
+            } else {
+                previousWasOpeningQuote = false
+            }
+            previous = character
+            index = nextIndex
+        }
+        return false
+    }
+
+    private static func isStraightQuoteOpeningBoundary(_ character: Character) -> Bool {
+        character.unicodeScalars.allSatisfy { scalar in
+            CharacterSet.punctuationCharacters.contains(scalar)
+                && (scalar.properties.generalCategory == .openPunctuation
+                    || scalar.properties.generalCategory == .initialPunctuation)
+        }
     }
 
     private static func typographicQuotesWrapWholeString(_ value: String) -> Bool {

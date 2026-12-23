@@ -827,6 +827,88 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(filePermissions(at: directoryURL), 0o700)
     }
 
+    func testFailedClearRetryNeverWritesEmptySnapshotOverSavedNewEntry() async throws {
+        let oldEntry = HistoryEntry(
+            source: "Старый исходник",
+            result: "Старый результат",
+            createdAt: Date(timeIntervalSince1970: 1)
+        )
+        let persistence = ControlledHistoryPersistence(entries: [oldEntry])
+        await persistence.failPersistCalls([1])
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+
+        do {
+            try await store.clear()
+            XCTFail("Expected initial clear to fail")
+        } catch {}
+
+        store.record(
+            source: "Новый исходник",
+            result: "Новый результат",
+            createdAt: Date(timeIntervalSince1970: 2)
+        )
+        await store.flushPendingPersistence()
+
+        store.retryPersistence()
+        await store.flushPendingPersistence()
+
+        let retrySnapshot = await persistence.persistedSnapshot(forCall: 3)
+        XCTAssertEqual(retrySnapshot.map(\.source), ["Новый исходник"])
+        let persistedSources = await persistence.persistedEntries().map(\.source)
+        XCTAssertEqual(persistedSources, ["Новый исходник"])
+        XCTAssertNil(store.persistenceErrorMessage)
+    }
+
+    func testCanClearStaysDisabledUntilInitialLoadResolves() async {
+        let stored = HistoryEntry(
+            source: "Сохранённый",
+            result: "Результат",
+            createdAt: Date(timeIntervalSince1970: 1)
+        )
+        let persistence = ControlledHistoryPersistence(entries: [stored])
+        await persistence.failLoadCalls([1])
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+
+        XCTAssertFalse(store.canClear)
+        store.record(source: "Новый", result: "Готово")
+        XCTAssertFalse(store.canClear)
+
+        store.retryPersistence()
+        await store.flushPendingPersistence()
+
+        XCTAssertTrue(store.canClear)
+        XCTAssertEqual(store.entries.map(\.source), ["Новый", "Сохранённый"])
+    }
+
+    func testUnreadableDirectoryAtHistoryPathFailsLoadWithoutOverwriting() async throws {
+        let fileURL = temporaryFileURL()
+        let directoryURL = fileURL.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directoryURL) }
+        try FileManager.default.createDirectory(
+            at: fileURL,
+            withIntermediateDirectories: true
+        )
+
+        let persistence = HistoryPersistence(fileURL: fileURL)
+        let loadResult = await persistence.load(maximumEntryCount: HistoryStore.maximumEntryCount)
+        XCTAssertEqual(loadResult, .failed)
+
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+        XCTAssertNotNil(store.persistenceErrorMessage)
+        XCTAssertFalse(store.canClear)
+
+        store.record(source: "Новый", result: "Готово")
+        await store.flushPendingPersistence()
+        XCTAssertNotNil(store.persistenceErrorMessage)
+
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue)
+    }
+
     private func temporaryFileURL() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("RusifikatorTests-\(UUID().uuidString)", isDirectory: true)

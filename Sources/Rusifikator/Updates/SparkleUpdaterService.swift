@@ -24,16 +24,20 @@ final class SparkleUpdaterService: UpdateStarting {
         guard !started else { return }
         try controller.updater.start()
         started = true
-        availabilityObservation = controller.updater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak self] updater, _ in
-            let available = updater.canCheckForUpdates
+        availabilityObservation = controller.updater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
-                self?.report(.availabilityChanged(available))
+                guard let self else { return }
+                self.report(.availabilityChanged(self.controller.updater.canCheckForUpdates))
             }
         }
     }
 
     var canCheckForUpdates: Bool {
         controller.updater.canCheckForUpdates
+    }
+
+    var isSessionInProgress: Bool {
+        controller.updater.sessionInProgress
     }
 
     func checkForUpdates() {
@@ -54,6 +58,25 @@ private final class SparkleDelegateBridge: NSObject, SPUUpdaterDelegate,
     }
 
     nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
+
+    nonisolated func standardUserDriverShouldHandleShowingScheduledUpdate(
+        _ update: SUAppcastItem,
+        andInImmediateFocus immediateFocus: Bool
+    ) -> Bool {
+        false
+    }
+
+    nonisolated func standardUserDriverWillHandleShowingUpdate(
+        _ handleShowingUpdate: Bool,
+        forUpdate update: SUAppcastItem,
+        state: SPUUserUpdateState
+    ) {
+        guard !handleShowingUpdate else { return }
+        let version = update.displayVersionString
+        Task { @MainActor in
+            self.report(.foundUpdate(version: version))
+        }
+    }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
         report(.foundUpdate(version: item.displayVersionString))

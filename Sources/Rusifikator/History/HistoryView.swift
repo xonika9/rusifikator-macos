@@ -34,7 +34,7 @@ struct HistoryRetryButton: View {
     var body: some View {
         Button(
             history.isRetryingPersistence
-                ? "Сохранение…"
+                ? "Повторяю…"
                 : "Повторить"
         ) {
             history.retryPersistence()
@@ -42,6 +42,7 @@ struct HistoryRetryButton: View {
         .font(.system(size: 10, weight: .medium))
         .buttonStyle(.plain)
         .foregroundStyle(AppTheme.accent)
+        .pointerStyle(history.canRetryPersistence ? .link : nil)
         .disabled(!history.canRetryPersistence)
     }
 }
@@ -188,7 +189,7 @@ struct HistoryView: View {
             ) {
                 clearConfirmationVisible = true
             }
-            .disabled(history.entries.isEmpty)
+            .disabled(!history.canClear)
         }
     }
 
@@ -258,6 +259,7 @@ struct HistoryView: View {
             .contentShape(RoundedRectangle(cornerRadius: 9))
         }
         .buttonStyle(.plain)
+        .pointerStyle(.link)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             "\(date). \(characterCount). \(preview)"

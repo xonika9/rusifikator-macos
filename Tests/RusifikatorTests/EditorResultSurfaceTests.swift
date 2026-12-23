@@ -867,11 +867,13 @@ private actor ResultSurfaceSaveCredentials: AsyncCredentialStoring {
     }
     func deleteAPIKey(operation: CredentialWriteOperation) async throws {}
     func waitForWrite() async {
-        for _ in 0..<500 {
-            if write != nil { return }
-            await Task.yield()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while write == nil && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(1))
         }
-        XCTFail("Expected a pending credential write")
+        if write == nil {
+            XCTFail("Expected a pending credential write")
+        }
     }
     func finishWrite() {
         write?.resume()

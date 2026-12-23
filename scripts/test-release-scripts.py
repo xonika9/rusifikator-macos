@@ -357,9 +357,24 @@ class ReleaseScriptTests(unittest.TestCase):
         (self.root / "CHANGELOG.md").write_text(heading + "\n\nFixture notes.\n")
         return self.run_release_checks()
 
-    def run_release_checks(self):
+    def run_release_checks(self, extra_env=None):
         fake_bin = self.prepare_release_check_repo(write_changelog=False)
-        return self.run_script("release-checks.sh", env=env_with_bin(fake_bin))
+        env = env_with_bin(fake_bin)
+        if extra_env:
+            env.update(extra_env)
+        return self.run_script("release-checks.sh", env=env)
+
+    def test_release_checks_forces_live_smoke_test_when_static_only_inherited(self):
+        fake_bin = self.prepare_release_check_repo(write_changelog=True)
+        marker = self.root / "smoke-static-only.marker"
+        write_executable(
+            self.scripts / "smoke-test-app.sh",
+            f'#!/bin/zsh\nprint -r -- "${{RUSIFIKATOR_SMOKE_STATIC_ONLY:-unset}}" > "{marker}"\n',
+        )
+        env = env_with_bin(fake_bin, RUSIFIKATOR_SMOKE_STATIC_ONLY="1")
+        result = self.run_script("release-checks.sh", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(marker.read_text().strip(), "0")
 
     def test_calendar_version_is_accepted_only_when_fields_and_changelog_agree(self):
         for version, date in (("26.11.22.1", "2026-11-22"), ("27.1.5.12", "2027-01-05")):
@@ -1149,6 +1164,39 @@ sys.exit(result.returncode)
         primary_pid = self.read_pid("primary.pid")
         self.assertTrue(self.process_running(primary_pid))
         self.assertFalse((self.state / "signal.marker").exists())
+
+    def test_second_instance_exiting_between_ps_calls_is_treated_as_gone(self):
+        ps_wrapper = self.bin / "ps"
+        write_executable(ps_wrapper, '''#!/usr/bin/env python3
+import os
+import subprocess
+import sys
+import time
+
+args = sys.argv[1:]
+state_dir = os.environ.get("FAKE_APP_STATE")
+second_pid_file = os.path.join(state_dir, "second.pid") if state_dir else None
+if second_pid_file and os.path.exists(second_pid_file):
+    second_pid = open(second_pid_file).read().strip()
+    if "-p" in args and second_pid in args and any(arg.startswith("lstart") for arg in args):
+        marker = os.path.join(state_dir, "delayed-second-lstart")
+        if os.path.exists(marker):
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                probe = subprocess.run(["/bin/ps", "-p", second_pid, "-o", "stat="], text=True, capture_output=True)
+                if probe.returncode != 0 or not probe.stdout.strip() or probe.stdout.strip().startswith("Z"):
+                    break
+                time.sleep(0.02)
+        else:
+            open(marker, "w").write("seen")
+result = subprocess.run(["/bin/ps", *args], text=True, capture_output=True)
+sys.stdout.write(result.stdout)
+sys.stderr.write(result.stderr)
+sys.exit(result.returncode)
+''')
+        result = self.run_smoke("normal")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"Smoke test passed: {self.app.resolve()}", result.stdout)
 
 
 if __name__ == "__main__":

@@ -60,7 +60,9 @@ final class UpdateViewModel {
             return
         }
 
-        state = .checking
+        if !checker.isSessionInProgress {
+            state = .checking
+        }
         checker.checkForUpdates()
     }
 

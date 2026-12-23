@@ -188,6 +188,24 @@ final class CredentialStoreTests: XCTestCase {
         XCTAssertEqual(try makeStore(backend).apiKey(for: providerURL), "legacy-secret")
     }
 
+    func testDeleteKeyFailureKeepsOriginBindingIntact() throws {
+        let backend = FailingKeychainBackend()
+        let store = makeStore(backend)
+        let providerURL = try XCTUnwrap(URL(string: "https://trusted.example/v1"))
+        let otherURL = try XCTUnwrap(URL(string: "https://other.example/v1"))
+        try store.saveAPIKey("bound-secret", for: providerURL)
+
+        backend.failNextDelete(for: "test-key")
+
+        XCTAssertThrowsError(try store.deleteAPIKey()) { error in
+            XCTAssertEqual(error as? FailingKeychainBackend.Failure, .injected)
+        }
+        XCTAssertEqual(try store.apiKey(for: providerURL), "bound-secret")
+        XCTAssertThrowsError(try store.apiKey(for: otherURL)) { error in
+            XCTAssertEqual(error as? CredentialStoreError, .providerOriginMismatch)
+        }
+    }
+
     private func makeStore(_ backend: FailingKeychainBackend) -> KeychainCredentialStore {
         KeychainCredentialStore(
             service: "test-service",
@@ -219,6 +237,7 @@ private final class FailingKeychainBackend: KeychainBackend {
 
     private var values: [String: Data]
     private var failingUpserts: [String] = []
+    private var failingDeletes: [String] = []
     private var recordedSnapshots: [[String: Data]] = []
 
     init(values: [String: Data] = [:]) {
@@ -244,6 +263,10 @@ private final class FailingKeychainBackend: KeychainBackend {
         failingUpserts.append(contentsOf: accounts)
     }
 
+    func failNextDelete(for account: String) {
+        failingDeletes.append(account)
+    }
+
     func readValue(service: String, account: String) throws -> Data? {
         values[key(service: service, account: account)]
     }
@@ -260,6 +283,10 @@ private final class FailingKeychainBackend: KeychainBackend {
 
     func deleteValue(service: String, account: String) throws {
         recordedSnapshots.append(values)
+        if failingDeletes.first == account {
+            failingDeletes.removeFirst()
+            throw Failure.injected
+        }
         values.removeValue(forKey: key(service: service, account: account))
         recordedSnapshots.append(values)
     }

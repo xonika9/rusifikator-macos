@@ -14,6 +14,10 @@ enum UserFacingError {
            let description = validationError.errorDescription {
             return description
         }
+        if let loginItemError = error as? LoginItemError,
+           let description = loginItemError.errorDescription {
+            return description
+        }
         return fallback
     }
 }

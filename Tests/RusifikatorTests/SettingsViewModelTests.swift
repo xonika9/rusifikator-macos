@@ -1714,6 +1714,51 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertTrue(fields.first is NSSecureTextField)
     }
 
+    func testLoginItemErrorDescriptionReachesFeedbackWhileUnknownErrorsStayRedacted() {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let service = FakeSettingsLoginItemService()
+        service.registerError = LoginItemError.foreignLaunchAgent
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: MemoryCredentialStore(),
+            connectionChecker: ControlledConnectionChecker(),
+            loginItem: LoginItemController(service: service)
+        )
+
+        model.setLoginItemEnabled(true)
+        XCTAssertEqual(
+            model.loginItemMessage,
+            "Файл автозапуска уже занят другим приложением."
+        )
+
+        service.registerError = NSError(domain: "PrivateSystemError", code: 99)
+        model.setLoginItemEnabled(true)
+        XCTAssertEqual(
+            model.loginItemMessage,
+            "Не удалось выполнить действие. Попробуй ещё раз."
+        )
+    }
+
+    func testEndingSettingsPresentationClearsStaleSaveSuccessState() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: MemoryCredentialStore(),
+            connectionChecker: ControlledConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        model.beginSettingsPresentation()
+        model.draftAPIKey = "fresh-secret"
+        let saved = await model.save()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(model.saveState, .success)
+
+        model.endSettingsPresentation()
+        XCTAssertEqual(model.saveState, .idle)
+    }
+
     private func apiKeyFields(in view: NSView) -> [NSTextField] {
         let own: [NSTextField] = (view as? NSTextField).map { field in
             field.placeholderString == "API-ключ" ? [field] : []

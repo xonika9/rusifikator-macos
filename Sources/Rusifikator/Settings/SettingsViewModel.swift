@@ -335,6 +335,9 @@ final class SettingsViewModel {
     func endSettingsPresentation() {
         settingsPresentationGeneration += 1
         showsAPIKey = false
+        if saveState == .success {
+            saveState = .idle
+        }
     }
 
     func hideAPIKey() {

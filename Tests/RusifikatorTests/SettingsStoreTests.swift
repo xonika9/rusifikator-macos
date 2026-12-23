@@ -238,7 +238,6 @@ final class SettingsStoreTests: XCTestCase {
         let controller = LoginItemController(service: service)
 
         XCTAssertEqual(controller.status, .requiresApproval)
-        XCTAssertTrue(controller.requiresApproval)
 
         try controller.setEnabled(true)
         XCTAssertEqual(service.registerCallCount, 1)
@@ -251,7 +250,6 @@ final class SettingsStoreTests: XCTestCase {
 
         service.status = .enabled
         XCTAssertEqual(controller.status, .enabled)
-        XCTAssertTrue(controller.isEnabled)
 
         try controller.setEnabled(true)
         XCTAssertEqual(service.registerCallCount, 1)
@@ -323,7 +321,6 @@ final class SettingsStoreTests: XCTestCase {
 
         system.status = .notRegistered
         XCTAssertEqual(controller.status, .enabled)
-        XCTAssertTrue(controller.isEnabled)
 
         try controller.setEnabled(false)
         XCTAssertEqual(controller.status, .disabled)
@@ -357,7 +354,6 @@ final class SettingsStoreTests: XCTestCase {
 
         system.status = .requiresApproval
         XCTAssertEqual(controller.status, .requiresApproval)
-        XCTAssertTrue(controller.requiresApproval)
 
         try controller.setEnabled(false)
         XCTAssertEqual(system.unregisterCallCount, 1)

@@ -157,6 +157,10 @@ struct StreamingResponseDecoder {
             return reader.isValidUTF8()
         }
 
+        /// Fast-path parser for canonical OpenAI streaming chunks.
+        /// Returning `nil` means "hand off to `JSONDecoder`", not "malformed",
+        /// so `JSONDecoder` remains the single source of truth for non-canonical shapes.
+        /// Precondition: `raw` has already passed `isValidUTF8`.
         static func parseValidatedUTF8(_ raw: UnsafeRawBufferPointer) -> Chunk? {
             var reader = Reader(bytes: raw)
             reader.skipWhitespace()
@@ -238,6 +242,7 @@ struct StreamingResponseDecoder {
                     guard expect(0x3A) else { return nil }
                     skipWhitespace()
                     if keyMatches(key, "choices") {
+                        // Fall back on duplicate keys so JSONDecoder keeps its exact precedence rules.
                         guard choices == nil, let parsed = parseChoices() else { return nil }
                         choices = parsed
                     } else {
@@ -269,6 +274,7 @@ struct StreamingResponseDecoder {
                 }
                 guard let choice = parseChoice() else { return nil }
                 skipWhitespace()
+                // Multiple choices fall back to JSONDecoder so its rejection/acceptance rules stay authoritative.
                 guard expect(0x5D) else { return nil }
                 return [choice]
             }

@@ -208,6 +208,46 @@ final class AppLaunchTests: XCTestCase {
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
     }
 
+    func testTerminationWaitsForStartedCredentialSaveBeforeReplying() async throws {
+        let scheduler = LaunchScheduler()
+        let credentials = BlockingSaveCredentials()
+        let replied = expectation(description: "Termination waits for started credential write")
+        let premature = expectation(description: "Termination must not reply while credential save is running")
+        premature.isInverted = true
+        var replies = 0
+        var writeReleased = false
+
+        let delegate = makeDelegate(
+            credentials: credentials,
+            makeUpdater: { _ in LaunchUpdater() },
+            scheduler: scheduler,
+            replyToTermination: { sender, allowed in
+                XCTAssertTrue(sender === NSApplication.shared)
+                XCTAssertTrue(allowed)
+                replies += 1
+                if !writeReleased { premature.fulfill() }
+                replied.fulfill()
+            }
+        )
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        delegate.settings.draftAPIKey = "pending-secret"
+        let saveTask = Task { await delegate.settings.save() }
+        await credentials.waitForSaveStart()
+
+        XCTAssertEqual(delegate.applicationShouldTerminate(NSApplication.shared), .terminateLater)
+        XCTAssertFalse(delegate.settings.canChangeAppliedSettings)
+        await fulfillment(of: [premature], timeout: 0.05)
+        XCTAssertEqual(replies, 0)
+
+        writeReleased = true
+        credentials.finishSave()
+        _ = await saveTask.value
+        await fulfillment(of: [replied], timeout: 2)
+        XCTAssertEqual(replies, 1)
+        XCTAssertEqual(credentials.savedKey, "pending-secret")
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+    }
+
     func testPopoverCloseAndNavigationHideAPIKeyAndReopenCreatesNewPresentation() throws {
         let app = NSApplication.shared
         let delegate = makeDelegate()
@@ -300,7 +340,7 @@ final class AppLaunchTests: XCTestCase {
     }
 
     private func makeDelegate(
-        credentials suppliedCredentials: LaunchCredentials = LaunchCredentials(),
+        credentials suppliedCredentials: any CredentialStore & Sendable = LaunchCredentials(),
         makeUpdater: @escaping (@escaping (UpdateReport) -> Void) -> any UpdateStarting = { _ in LaunchUpdater() },
         scheduler: LaunchScheduler? = nil,
         history suppliedHistory: HistoryStore? = nil,
@@ -345,6 +385,37 @@ private final class LaunchCredentials: CredentialStore, @unchecked Sendable {
     }
     func saveAPIKey(_ apiKey: String, for providerURL: URL) throws {}
     func deleteAPIKey() throws {}
+}
+
+private final class BlockingSaveCredentials: CredentialStore, @unchecked Sendable {
+    private let started = DispatchSemaphore(value: 0)
+    private let release = DispatchSemaphore(value: 0)
+    private let stored = Mutex<String?>(nil)
+
+    var savedKey: String? { stored.withLock { $0 } }
+
+    func apiKey(for providerURL: URL) throws -> String? { nil }
+
+    func saveAPIKey(_ apiKey: String, for providerURL: URL) throws {
+        started.signal()
+        _ = release.wait(timeout: .now() + 5)
+        stored.withLock { $0 = apiKey }
+    }
+
+    func deleteAPIKey() throws {}
+
+    func waitForSaveStart() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { [started] in
+                _ = started.wait(timeout: .now() + 5)
+                continuation.resume()
+            }
+        }
+    }
+
+    func finishSave() {
+        release.signal()
+    }
 }
 @MainActor private final class LaunchUpdater: UpdateStarting {
     var canCheckForUpdates = true

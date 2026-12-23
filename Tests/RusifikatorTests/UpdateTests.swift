@@ -253,6 +253,20 @@ final class UpdateViewModelTests: XCTestCase {
         XCTAssertEqual(same.installedVersionDescription, "Установлена версия 26.11.22.1")
     }
 
+    func testRefocusingPresentedUpdateKeepsAvailableStateAndButtonEnabled() {
+        let checker = UpdateCheckerSpy()
+        let model = makeModel(checker: checker)
+
+        model.handle(.foundUpdate(version: "1.2"))
+        checker.isSessionInProgress = true
+
+        model.checkForUpdates()
+
+        XCTAssertEqual(checker.checkCount, 1)
+        XCTAssertEqual(model.state, .available(version: "1.2"))
+        XCTAssertTrue(model.canCheck)
+    }
+
     private func makeModel(checker: UpdateCheckerSpy) -> UpdateViewModel {
         let model = UpdateViewModel(
             installedVersion: "1.0",
@@ -266,6 +280,7 @@ final class UpdateViewModelTests: XCTestCase {
 @MainActor
 private final class UpdateCheckerSpy: UpdateChecking {
     var canCheckForUpdates = true
+    var isSessionInProgress = false
     private(set) var checkCount = 0
 
     func checkForUpdates() {

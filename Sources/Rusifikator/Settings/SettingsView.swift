@@ -225,6 +225,7 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(AppTheme.accent)
+                .pointerStyle(.link)
                 .padding(.bottom, 6)
             }
         }
@@ -338,6 +339,7 @@ struct SettingsView: View {
             .buttonStyle(.plain)
             .font(.system(size: 10, weight: .medium))
             .foregroundStyle(AppTheme.danger)
+            .pointerStyle(model.canChangeAppliedSettings ? .link : nil)
             .disabled(!model.canChangeAppliedSettings)
 
             Spacer()

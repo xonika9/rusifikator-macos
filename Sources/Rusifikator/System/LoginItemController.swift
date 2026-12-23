@@ -28,14 +28,6 @@ final class LoginItemController {
         service.status
     }
 
-    var isEnabled: Bool {
-        status == .enabled
-    }
-
-    var requiresApproval: Bool {
-        status == .requiresApproval
-    }
-
     func setEnabled(_ enabled: Bool) throws {
         if enabled {
             guard status != .enabled else { return }
@@ -238,7 +230,7 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
     }
 }
 
-private enum LoginItemError: LocalizedError {
+enum LoginItemError: LocalizedError {
     case applicationMustBeInstalled
     case foreignLaunchAgent
 

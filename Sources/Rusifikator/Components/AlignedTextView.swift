@@ -47,9 +47,13 @@ struct AlignedTextView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> AlignedTextContainer {
         let container = AlignedTextContainer()
-        container.textView.delegate = context.coordinator
-        context.coordinator.placeholderLabel = container.placeholderLabel
-        context.coordinator.container = container
+        let coordinator = context.coordinator
+        container.textView.delegate = coordinator
+        container.textView.onBecomeFirstResponder = { [weak coordinator] in
+            coordinator?.handleBecomeFirstResponder()
+        }
+        coordinator.placeholderLabel = container.placeholderLabel
+        coordinator.container = container
         configureStaticProperties(container)
         updateDynamicProperties(container)
         return container
@@ -154,6 +158,7 @@ struct AlignedTextView: NSViewRepresentable {
         container.placeholderLabel.isHidden = !text.isEmpty || placeholder.isEmpty
     }
 
+    @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var text: Binding<String>
         var isFocused: Binding<Bool>
@@ -173,6 +178,20 @@ struct AlignedTextView: NSViewRepresentable {
             placeholderLabel?.isHidden = !textView.string.isEmpty
 
             container?.layOutWholeText()
+        }
+
+        func handleBecomeFirstResponder() {
+            guard !isFocused.wrappedValue else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self,
+                      let textView = self.container?.textView,
+                      textView.window?.firstResponder === textView else {
+                    return
+                }
+                self.isFocused.wrappedValue = true
+            }
         }
 
         func textDidBeginEditing(_ notification: Notification) {
@@ -370,6 +389,7 @@ final class AccessoryCursorView: NSView {
 /// должно уступать угол с кнопкой само.
 final class AccessoryAwareTextView: NSTextView {
     weak var accessoryHost: AlignedTextContainer?
+    var onBecomeFirstResponder: (() -> Void)?
 
     override var acceptsFirstResponder: Bool {
         (isEditable || isSelectable) && super.acceptsFirstResponder
@@ -377,7 +397,11 @@ final class AccessoryAwareTextView: NSTextView {
 
     override func becomeFirstResponder() -> Bool {
         guard isEditable || isSelectable else { return false }
-        return super.becomeFirstResponder()
+        let became = super.becomeFirstResponder()
+        if became {
+            onBecomeFirstResponder?()
+        }
+        return became
     }
 
     override func copy(_ sender: Any?) {

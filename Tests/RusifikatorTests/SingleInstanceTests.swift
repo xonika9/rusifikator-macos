@@ -44,15 +44,35 @@ final class InstanceLockTests: XCTestCase {
         )
 
         let results = Results()
-        let locks = (0..<attempts).map { _ in InstanceLock(url: url) }
+        final class LockBox: @unchecked Sendable {
+            private let guardLock = NSLock()
+            private var locks: [InstanceLock] = []
+            func append(_ lock: InstanceLock) {
+                guardLock.lock()
+                locks.append(lock)
+                guardLock.unlock()
+            }
+            func releaseAll() {
+                guardLock.lock()
+                let snapshot = locks
+                locks.removeAll()
+                guardLock.unlock()
+                snapshot.forEach { $0.release() }
+            }
+        }
+        let heldLocks = LockBox()
 
-        DispatchQueue.concurrentPerform(iterations: attempts) { index in
-            let acquired = (try? locks[index].acquire()) ?? false
+        DispatchQueue.concurrentPerform(iterations: attempts) { _ in
+            let lock = InstanceLock(url: url)
+            let acquired = (try? lock.acquire()) ?? false
+            if acquired {
+                heldLocks.append(lock)
+            }
             results.record(acquired)
         }
 
         XCTAssertEqual(results.successCount, 1)
-        locks.forEach { $0.release() }
+        heldLocks.releaseAll()
     }
 
     func testFlockRetriesAfterInterruption() throws {
@@ -305,15 +325,15 @@ final class InstanceIdentityTests: XCTestCase {
 final class SingleInstanceGateTests: XCTestCase {
     private var directory: URL!
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func setUp() async throws {
+        try await super.setUp()
         directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("rusifikator-gate-\(UUID().uuidString)")
     }
 
-    override func tearDownWithError() throws {
+    override func tearDown() async throws {
         try? FileManager.default.removeItem(at: directory)
-        try super.tearDownWithError()
+        try await super.tearDown()
     }
 
     func testFirstCopyBecomesPrimaryAndListensForActivation() {

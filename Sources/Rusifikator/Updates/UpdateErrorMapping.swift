@@ -1,6 +1,7 @@
 import Foundation
 
 enum UpdateErrorMapping {
+    // Numeric codes mirror Sparkle's SUError constants so mapping stays testable without Sparkle runtime state.
     static let sparkleErrorDomain = "SUSparkleErrorDomain"
     static let noUpdateCode = 1001
     static let installationCanceledCode = 4007

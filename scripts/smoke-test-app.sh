@@ -66,7 +66,11 @@ process_classification() {
     return
   }
   current=$(process_start_token "$pid") || {
-    print unclear
+    if ! state=$(process_state "$pid") || [[ "$state" == Z* ]]; then
+      print gone
+    else
+      print unclear
+    fi
     return
   }
   if [[ "$current" == "$expected" ]]; then
@@ -328,12 +332,23 @@ fi
 
 launch_instance
 primary_pid=$launched_pid
+claim_deadline=$((SECONDS + 5))
+while true; do
+  if ! require_owned_running "$primary_pid" "Application exited during smoke test: $tested_app_path"; then
+    exit 1
+  fi
+  if session_is_busy; then
+    break
+  fi
+  if (( SECONDS >= claim_deadline )); then
+    fail "Application did not claim the user session lock: $instance_lock"
+  fi
+  sleep 0.1
+done
 sleep 1
 if ! require_owned_running "$primary_pid" "Application exited during smoke test: $tested_app_path"; then
   exit 1
 fi
-session_is_busy \
-  || fail "Application did not claim the user session lock: $instance_lock"
 
 launch_instance
 second_pid=$launched_pid

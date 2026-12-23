@@ -172,7 +172,9 @@ struct KeychainCredentialStore: CredentialStore {
     }
 
     func deleteAPIKey() throws {
-        try restore(apiKey: nil, origin: nil)
+        // Delete the key before its origin binding so a key-deletion failure never leaves an unbound key.
+        try deleteValue(account: apiKeyAccount)
+        try deleteValue(account: originAccount)
     }
 
     private func canonicalOrigin(for url: URL) throws -> String {
