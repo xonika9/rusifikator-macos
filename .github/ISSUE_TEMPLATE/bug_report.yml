@@ -13,8 +13,8 @@ body:
     id: version
     attributes:
       label: Application version
-      description: Right click the menu bar icon; the version is at the top of the menu.
-      placeholder: "1.0"
+      description: Right-click the Rusifikator icon in the menu bar; the version is at the top of the menu.
+      placeholder: "26.12.16.1"
     validations:
       required: true
   - type: input
@@ -22,6 +22,20 @@ body:
     attributes:
       label: macOS version
       placeholder: "26.1, Apple Silicon"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where it happened
+      options:
+        - Editor or text processing
+        - Response streaming
+        - History
+        - Settings or connection check
+        - Menu-bar menu
+        - Updates
+        - Other
     validations:
       required: true
   - type: textarea
@@ -57,6 +71,13 @@ body:
         - Other
     validations:
       required: true
+  - type: checkboxes
+    id: sensitive
+    attributes:
+      label: Sensitive data check
+      options:
+        - label: I removed API keys and replaced real transcripts and results with synthetic text.
+          required: true
   - type: textarea
     id: extra
     attributes:

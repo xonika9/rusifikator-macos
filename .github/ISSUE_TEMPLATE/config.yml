@@ -5,4 +5,4 @@ contact_links:
     about: Vulnerabilities, leaked credentials, or anything containing private data. Never a public issue.
   - name: Installation and updating
     url: https://github.com/xonika9/rusifikator-macos#установка
-    about: The first launch is blocked by Gatekeeper on purpose. The README explains how to unblock it.
+    about: The first launch is blocked by Gatekeeper on purpose. The README explains how to unblock it and how updates work.

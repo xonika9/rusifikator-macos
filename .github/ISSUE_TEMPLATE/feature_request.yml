@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        This utility stays deliberately narrow: it cleans up a Russian voice
-        transcript and does nothing else. Ideas that sharpen that job land far
-        more easily than ideas that widen it.
+        Rusifikator stays focused: it turns a Russian voice transcript into clean
+        prose. Ideas that sharpen that job land far more easily than ideas that
+        turn it into a different utility.
   - type: textarea
     id: problem
     attributes:
@@ -30,4 +30,5 @@ body:
     attributes:
       label: Scope
       options:
-        - label: This keeps the application to one job and does not add a second product to it.
+        - label: This keeps Rusifikator focused on cleaning up Russian transcripts and does not add a second unrelated product to it.
+          required: true

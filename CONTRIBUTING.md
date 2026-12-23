@@ -1,7 +1,7 @@
 # Contributing
 
-Thanks for looking. This is a small, deliberately narrow utility: it turns a
-Russian voice transcript into clean prose and does nothing else. The most
+Thanks for looking. This is a small, deliberately narrow menu-bar utility: it
+turns a Russian voice transcript into clean prose and does nothing else. The most
 useful contributions are bug reports with a reproduction, compatibility
 findings, and focused fixes.
 
@@ -28,6 +28,12 @@ After changing the system prompt:
 scripts/test-system-prompt.sh
 ```
 
+After changing release scripts or their regression tests:
+
+```sh
+python3 scripts/test-release-scripts.py
+```
+
 After changing packaging, bundled resources or application metadata:
 
 ```sh
@@ -40,8 +46,8 @@ The smoke test launches that copy, and only one instance may own a user
 session, so quit the installed application first — the script reports the
 bundle identity and the session lock file that is in the way.
 
-There is no automated UI test suite. Inspect affected flows visually when you
-change the interface.
+There is no automated UI test suite. Inspect affected editor, history and
+Settings flows visually when you change the interface.
 
 ## Contracts that must not regress
 
@@ -69,8 +75,8 @@ without a very good reason stated in the pull request.
   add or change a bundled resource, update both `Package.swift` and that
   script.
 
-`AGENTS.md` holds the full set; `DESIGN.md` owns the visual and interaction
-constraints.
+`AGENTS.md` holds the full set; `DESIGN.md` owns the visual, interaction and
+wording constraints.
 
 ## Pull requests
 
@@ -82,6 +88,9 @@ constraints.
   excuse for skipping it.
 - Describe what you verified and what you did not. An honest gap is fine; a
   claim that does not hold is not.
+- Bufer, Kontext and Rusifikator share one design system. When you change a
+  shared file or the family section of `DESIGN.md`, say so, so the siblings can
+  follow.
 - User-visible changes belong in the `Unreleased` section of `CHANGELOG.md`.
 
 Releases are cut by the maintainer; see [docs/RELEASING.md](docs/RELEASING.md).

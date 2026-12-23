@@ -19,11 +19,16 @@ A menu bar utility that turns a raw voice transcript into clean Russian prose. D
 - Every run is isolated: a request carries only the fixed system prompt and the text currently in the field.
 - The last five results are stored locally and never travel with a new request.
 - Works with any OpenAI-compatible provider over HTTPS; the key lives in the Keychain.
+- The interface follows the system light or dark theme and is in Russian only.
+- Updates arrive through [Sparkle](https://sparkle-project.org) over HTTPS with EdDSA signature verification.
 
 > I publish field notes on AI models and developer tooling in [Контролируемые галлюцинации](https://t.me/+DOZWlhI4r4EyYjgy), a Russian-language Telegram channel.
 
 <p align="center">
-  <img src="assets/rusifikator-editor.jpg" alt="The editor window: the transcript on top, the finished text below" width="420">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/rusifikator-result-dark.png">
+    <img src="assets/rusifikator-result-light.png" alt="A processed entry: the transcript on top, the finished text below" width="420">
+  </picture>
 </p>
 
 <p align="center">
@@ -36,31 +41,38 @@ Requires macOS 26 or newer on Apple Silicon.
 
 1. Download `Rusifikator-<version>.dmg` from the [latest release](https://github.com/xonika9/rusifikator-macos/releases/latest).
 2. Open the disk image and drag Rusifikator into Applications.
-3. Launch it. macOS will refuse the first launch — that is expected, see below.
+3. Launch Rusifikator from Applications. macOS will refuse the first launch — that is expected, see below.
 
 The application carries a local ad-hoc signature and no Apple Developer ID certificate, so the first launch is unblocked by hand, once:
 
-1. try to open the application from Applications;
+1. try to open Rusifikator from Applications;
 2. open System Settings → Privacy & Security;
 3. under Security, click "Open Anyway" and confirm with your password.
 
 After that it opens on a double click like anything else. The limits of this arrangement are described under [Signing and Gatekeeper](#signing-and-gatekeeper).
 
+Keep Rusifikator in Applications: updates cannot be installed from a mounted disk image or a quarantined copy, and “Запускать при входе” (launch at login) only works for a copy in Applications.
+
 ## Usage
 
-The icon appears in the menu bar. A left click opens the editor, a right click opens a menu with the version, settings and quit.
+The Rusifikator icon appears in the menu bar. Left-clicking opens the popover with the editor right under the icon; right-clicking (or Control-clicking) opens a short context menu with the version, “Настройки…” (settings, `⌘,`) and “Выход” (quit, `⌘Q`).
 
-Before the first run, open the settings, fill in the “Адрес API” and “API-ключ” fields and press Save. The defaults are the endpoint `https://liteapi.gotacat.dev/` and the model `proxy/gpt-5.6-terra`; both can be changed to any other OpenAI-compatible provider.
+Before the first run, open the settings, fill in the “Адрес API” and “API-ключ” fields and press “Сохранить” (save). The defaults are the endpoint `https://liteapi.gotacat.dev/` and the model `proxy/gpt-5.6-terra`; both can be changed to any other OpenAI-compatible provider.
 
-The “Адрес API” field accepts only HTTPS addresses with no username or password in the URL. Four path forms are supported: no path (`https://example.com`), `/v1`, `/chat/completions` and `/v1/chat/completions`; a trailing `/` makes no difference. The application normalizes any of them to the fixed `POST /v1/chat/completions` endpoint on the same host (for example, `https://example.com/v1` → `https://example.com/v1/chat/completions`). Other paths, `http://`, query parameters (`?…`) and fragments (`#…`) are rejected.
+From there the loop is simple: paste the transcript, run the cleanup, copy the result. Unclear and garbled passages are corrected when the text makes the intended wording unambiguous; otherwise the words stay as transcribed. Items numbered aloud become a numbered list.
 
-From there the loop is simple: paste the transcript, run the cleanup, copy the result. Unclear and garbled passages are corrected when the text makes the intended wording unambiguous; otherwise the words stay as transcribed. Items numbered aloud become a numbered list. The “Проверить” button in the settings sends a normal short test request to `POST /v1/chat/completions` with the fixed system prompt and a service string, using the draft address, model and key from the window, and reports whether the provider answers. It does not save the draft values and does not test streaming: the check is always sent without streaming, even if “Стриминг ответа” is enabled.
+If a VPN drops the secure connection before the text is sent, the application retries once. If the connection still fails, the error message points to the VPN or server as the likely cause.
 
-Settings include an optional “Стриминг ответа” mode for reading the text while processing continues. It is off by default. Preview text cannot be selected or copied; only the confirmed final answer enters history. Cancellation, an error or an incomplete response clears the preview. A regular complete response from the server is accepted without resending the request. For an incompatible response, turn the mode off manually before trying again: the application never resends the text automatically to switch modes.
+### Settings
 
-If a VPN drops the secure connection before the text is sent, the application
-retries once. If the connection still fails, the error message points to the VPN
-or server as the likely cause.
+Settings open from the gear in the header, with `⌘,` or from the icon menu. Changes to the address, key, model and streaming apply when you press “Сохранить”:
+
+- **“Адрес API”** (API address) — accepts only HTTPS addresses with no username or password in the URL. Four path forms are supported: no path (`https://example.com`), `/v1`, `/chat/completions` and `/v1/chat/completions`; a trailing `/` makes no difference. The application normalizes any of them to the fixed `POST /v1/chat/completions` endpoint on the same host (for example, `https://example.com/v1` → `https://example.com/v1/chat/completions`). Other paths, `http://`, query parameters (`?…`) and fragments (`#…`) are rejected.
+- **“API-ключ”** (API key) — stored only in the Keychain and bound to the provider address.
+- **“Модель”** (model) — the exact model or alias name at the provider.
+- **“Стриминг ответа”** (streaming) — an optional mode for reading the text while processing continues. It is off by default. Preview text cannot be selected or copied; only the confirmed final answer enters history. Cancellation, an error or an incomplete response clears the preview. A regular complete response from the server is accepted without resending the request. For an incompatible response, turn the mode off manually before trying again: the application never resends the text automatically to switch modes.
+- **Connection check** — the “Проверить” button sends a normal short test request to `POST /v1/chat/completions` with the fixed system prompt and a service string, using the draft address, model and key from the window, and reports whether the provider answers. It does not save the draft values and does not test streaming: the check is always sent without streaming, even if “Стриминг ответа” is enabled.
+- **“Система”** (system) — the launch at login switch and the update check. If macOS needs your approval for launch at login, a link to System Settings appears right underneath.
 
 Two habits worth knowing in advance:
 
@@ -69,7 +81,7 @@ Two habits worth knowing in advance:
 
 ## Updates
 
-Settings carry a "Проверить обновления" action, with the current state next to it: checking, up to date, a new version is available, or the check failed. Just after launch, the panel may briefly show that updates are being prepared; checking is unavailable until preparation finishes. Automatic updates do not require opening the window. Once a day the application consults the channel quietly and never interrupts your work — the update window only opens on an explicit click.
+The “Проверить обновления” button lives in Settings, in the “Система” section; next to it you can see whether a check is running, the latest version is installed, a new version is available or the check failed. Just after launch, update preparation may appear briefly; checking is unavailable until it finishes. Once a day the application quietly checks the channel on its own and never interrupts your work; the update window only opens on an explicit click.
 
 Updates run on [Sparkle](https://sparkle-project.org), the standard update mechanism for macOS applications distributed outside the App Store:
 
@@ -115,13 +127,20 @@ scripts/package-app.sh
 scripts/smoke-test-app.sh dist/Rusifikator.app
 ```
 
-The bundle lands in `dist/Rusifikator.app`. Environment details, working in Xcode and the rules for changes are in [CONTRIBUTING.md](CONTRIBUTING.md); the release process is in [docs/RELEASING.md](docs/RELEASING.md).
+The bundle lands in `dist/Rusifikator.app`. The full smoke test launches the packaged copy, so quit the installed Rusifikator first: only one instance may run in a user session. Environment details, working in Xcode and the rules for changes are in [CONTRIBUTING.md](CONTRIBUTING.md); the release process is in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Contributing and security
 
 Bug reports, reproducible compatibility findings and focused improvements are welcome — start with [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities through [SECURITY.md](SECURITY.md) rather than a public issue. Conduct is covered by the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 Version history lives in [CHANGELOG.md](CHANGELOG.md).
+
+## Related apps
+
+This app has siblings with the same look and habits:
+
+- [Bufer](https://github.com/xonika9/bufer-macos): clipboard history with search, previews and actions.
+- [Kontext](https://github.com/xonika9/kontext-macos): paths, VS Code and new files right in the Finder menu.
 
 ## License
 

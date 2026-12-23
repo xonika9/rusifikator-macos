@@ -1,4 +1,6 @@
-.DS_Store
 .build/
+.DS_Store
 .swiftpm/
 dist/
+__pycache__/
+*.pyc
