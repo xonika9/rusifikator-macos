@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let credentials: AsyncCredentialStore
     private let networkSessions = NetworkSessionOwner()
     private let popover = NSPopover()
+    private var appearanceObservation: NSKeyValueObservation?
     private var statusItem: NSStatusItem?
     private var updater: (any UpdateStarting)?
     private var updaterStartup: Task<Void, Never>?
@@ -141,7 +142,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func configurePopover() {
-        popover.appearance = NSAppearance(named: .aqua)
+        // Иначе поповер наследует оформление строки меню, а оно зависит от обоев,
+        // а не от темы системы.
+        appearanceObservation = NSApplication.shared.observe(
+            \.effectiveAppearance,
+            options: [.initial]
+        ) { [weak self] application, _ in
+            MainActor.assumeIsolated {
+                self?.popover.appearance = application.effectiveAppearance
+            }
+        }
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
@@ -162,7 +172,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 updates: updates
             )
         )
-        controller.view.appearance = NSAppearance(named: .aqua)
         popover.contentViewController = controller
     }
 

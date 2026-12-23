@@ -293,6 +293,31 @@ final class AccessibilityTests: XCTestCase {
         runRunLoop(until: { clipboard.values == ["Синтетический готовый результат"] }, timeout: 3)
         XCTAssertEqual(clipboard.values, ["Синтетический готовый результат"])
     }
+
+    func testHistoryRowOpensEntryThroughAccessibilityPress() throws {
+        let title = "AccessibilityHistoryRow-\(UUID().uuidString)"
+        let history = HistoryStore(persistence: EmptyHistoryPersistence())
+        runRunLoop(until: { !history.isLoading }, timeout: 3)
+        history.record(source: "Синтетический исходник", result: "Синтетический результат")
+        let entry = try XCTUnwrap(history.entries.first)
+        let opened = AccessibilityFlag()
+        let (window, host) = makeTestWindow(
+            HistoryView(history: history, close: {}, openEntry: { opened.value = $0 == entry.id }),
+            title: title
+        )
+        defer { closeTestWindow(window) }
+        settle(host)
+
+        let tree = try waitForAccessibilityTree(windowTitle: title) { tree in
+            tree.allNodes().contains { $0.label.contains(entry.result) }
+        }
+        let row = try XCTUnwrap(tree.allNodes().first { $0.label.contains(entry.result) })
+        XCTAssertEqual(row.role, "AXButton")
+
+        XCTAssertTrue(try pressAccessibilityButton(windowTitle: title, label: row.label))
+        runRunLoop(until: { opened.value }, timeout: 3)
+        XCTAssertTrue(opened.value)
+    }
 }
 
 // MARK: - Native accessibility tree helpers

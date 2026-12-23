@@ -348,7 +348,7 @@ final class AppLaunchTests: XCTestCase {
         _ = app
     }
 
-    func testPopoverStaysLightAquaInDarkModeWithoutChangingGeometryOrSystemAppearance() throws {
+    func testPopoverFollowsSystemAppearanceWithoutChangingGeometry() throws {
         let app = NSApplication.shared
         let previousAppearance = app.appearance
         app.appearance = NSAppearance(named: .darkAqua)
@@ -361,14 +361,17 @@ final class AppLaunchTests: XCTestCase {
             app.appearance = previousAppearance
         }
 
-        XCTAssertEqual(popover.appearance?.name, .aqua)
+        XCTAssertEqual(popover.appearance?.name, .darkAqua)
         XCTAssertEqual(popover.contentSize, NSSize(width: 420, height: 500))
 
         delegate.openSettings()
         let controller = try XCTUnwrap(popover.contentViewController)
         let root = controller.view
-        XCTAssertEqual(root.effectiveAppearance.name, .aqua)
-        XCTAssertEqual(app.effectiveAppearance.name, .darkAqua, "Fix must stay scoped to the popover")
+        XCTAssertNil(root.appearance)
+        XCTAssertEqual(root.effectiveAppearance.name, .darkAqua)
+
+        app.appearance = NSAppearance(named: .aqua)
+        XCTAssertEqual(popover.appearance?.name, .aqua)
     }
 
     private func mouseUpEvent(

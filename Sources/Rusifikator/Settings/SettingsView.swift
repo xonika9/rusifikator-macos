@@ -13,12 +13,11 @@ struct SettingsView: View {
             toolbar
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: AppSpacing.section) {
                     Text("Параметры хранятся только на этом Mac. API-ключ лежит в Keychain.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(AppTheme.textSoft)
+                        .font(AppFont.helper)
+                        .foregroundStyle(AppTheme.textFaint)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 13)
 
                     fieldGroup(
                         title: "Адрес API",
@@ -53,8 +52,9 @@ struct SettingsView: View {
                                 model.showsAPIKey.toggle()
                             } label: {
                                 Image(systemName: model.showsAPIKey ? "eye.slash" : "eye")
-                                    .font(.system(size: 13))
+                                    .font(.system(size: 13, weight: .medium))
                                     .frame(width: 30, height: 30)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(QuietIconButtonStyle())
                             .padding(.trailing, 2)
@@ -74,15 +74,12 @@ struct SettingsView: View {
                         )
                     }
 
-                    streamingRow
-                    loginItemRow
-                    connectionPanel
-                    updatePanel
-
+                    responseSection
+                    generalSection
                 }
+                .popoverScrollContent()
                 .padding(.top, PopoverLayout.contentTopInset)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 12)
+                .padding(.bottom, AppSpacing.gutter)
             }
 
             settingsFeedbackBar
@@ -121,8 +118,6 @@ struct SettingsView: View {
             leading: {
                 HeaderIconButton(
                     systemImage: "chevron.left",
-                    size: 14,
-                    weight: .medium,
                     help: "Вернуться к тексту",
                     accessibilityLabel: "Вернуться к тексту",
                     action: cancelEditing
@@ -137,71 +132,90 @@ struct SettingsView: View {
         hint: String,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(AppTheme.textSoft)
-                .padding(.bottom, 5)
+        VStack(alignment: .leading, spacing: AppSpacing.labelToCard) {
+            SectionLabel(title)
 
             content()
 
             Text(hint)
-                .font(.system(size: 10))
+                .font(AppFont.helper)
                 .foregroundStyle(AppTheme.textFaint)
-                .padding(.top, 4)
         }
-        .padding(.bottom, 12)
     }
 
     private func styledTextField<Field: View>(
         _ field: Field,
-        trailingPadding: CGFloat = 9
+        trailingPadding: CGFloat = 10
     ) -> some View {
         field
             .textFieldStyle(.plain)
-            .font(.system(size: 12))
+            .font(AppFont.body)
             .foregroundStyle(AppTheme.text)
-            .padding(.leading, 9)
+            .padding(.leading, 10)
             .padding(.trailing, trailingPadding)
             .frame(height: 34)
-            .background(AppTheme.raised, in: RoundedRectangle(cornerRadius: 8))
+            .background(AppTheme.raised, in: RoundedRectangle(cornerRadius: AppRadius.row))
             .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(AppTheme.line, lineWidth: 1)
+                RoundedRectangle(cornerRadius: AppRadius.row)
+                    .strokeBorder(AppTheme.lineStrong, lineWidth: 1)
             }
     }
 
-    private var streamingRow: some View {
-        HStack(spacing: 18) {
-            Text("Стриминг ответа")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(AppTheme.text)
+    private var responseSection: some View {
+        VStack(alignment: .leading, spacing: AppSpacing.labelToCard) {
+            SectionLabel("Подключение")
 
-            Spacer()
+            SettingsCard {
+                HStack(spacing: 10) {
+                    SettingsRowText(title: "Стриминг ответа")
 
-            Toggle("Стриминг ответа", isOn: $model.draftPartialPreviewEnabled)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .tint(AppTheme.accent)
+                    Spacer(minLength: 6)
+
+                    Toggle("Стриминг ответа", isOn: $model.draftPartialPreviewEnabled)
+                        .appSwitch()
+                }
+                .settingsRowPadding()
+
+                CardDivider()
+
+                HStack(spacing: 10) {
+                    SettingsRowText(
+                        title: connectionTitle,
+                        detail: "Проверка отправит короткий тестовый запрос.",
+                        titleColor: connectionTitleColor
+                    )
+
+                    Spacer(minLength: 6)
+
+                    Button(model.connectionState == .checking ? "Проверяю…" : "Проверить") {
+                        model.checkConnection()
+                    }
+                    .buttonStyle(AppButtonStyle(.secondary))
+                    .disabled(!model.canCheckConnection)
+                }
+                .settingsRowPadding()
+            }
         }
-        .frame(minHeight: 42)
+    }
+
+    private var generalSection: some View {
+        VStack(alignment: .leading, spacing: AppSpacing.labelToCard) {
+            SectionLabel("Система")
+
+            SettingsCard {
+                loginItemRow
+                CardDivider()
+                updateRow
+            }
+        }
     }
 
     private var loginItemRow: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 18) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Запускать при входе")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(AppTheme.text)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                SettingsRowText(title: "Запускать при входе", detail: loginItemDescription)
 
-                    Text(loginItemDescription)
-                        .font(.system(size: 10))
-                        .foregroundStyle(AppTheme.textFaint)
-                }
-
-                Spacer()
+                Spacer(minLength: 6)
 
                 Toggle(
                     "Запускать при входе",
@@ -210,81 +224,33 @@ struct SettingsView: View {
                         set: { model.setLoginItemEnabled($0) }
                     )
                 )
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .tint(AppTheme.accent)
+                .appSwitch()
                 .disabled(model.loginItemStatus == .unavailable)
             }
-            .frame(minHeight: 42)
 
             if model.loginItemRequiresApproval {
                 Button("Подтвердить в системных настройках") {
                     model.openLoginItemSettings()
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(AppTheme.accent)
-                .pointerStyle(.link)
-                .padding(.bottom, 6)
+                .buttonStyle(AppLinkButtonStyle())
             }
         }
-        .padding(.vertical, 2)
-        .overlay(alignment: .top) { HairlineDivider() }
-        .overlay(alignment: .bottom) { HairlineDivider() }
-        .padding(.bottom, 13)
+        .settingsRowPadding()
     }
 
-    private var connectionPanel: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(connectionTitle)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(connectionTitleColor)
+    private var updateRow: some View {
+        HStack(spacing: 10) {
+            SettingsRowText(title: updateTitle, detail: updateDetail, titleColor: updateTitleColor)
 
-                Text("Проверка отправит короткий тестовый запрос.")
-                    .font(.system(size: 10))
-                    .foregroundStyle(AppTheme.textSoft)
-            }
-
-            Spacer()
-
-            Button(model.connectionState == .checking ? "Проверяю…" : "Проверить") {
-                model.checkConnection()
-            }
-            .buttonStyle(SettingsSecondaryButtonStyle())
-            .disabled(!model.canCheckConnection)
-        }
-        .padding(.horizontal, 10)
-        .frame(minHeight: 48)
-        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private var updatePanel: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(updateTitle)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(updateTitleColor)
-
-                Text(updateDetail)
-                    .font(.system(size: 10))
-                    .foregroundStyle(AppTheme.textSoft)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer()
+            Spacer(minLength: 6)
 
             Button(updates.state == .checking ? "Проверяю…" : "Проверить обновления") {
                 updates.checkForUpdates()
             }
-            .buttonStyle(SettingsSecondaryButtonStyle())
+            .buttonStyle(AppButtonStyle(.secondary))
             .disabled(!updates.canCheck)
         }
-        .padding(.horizontal, 10)
-        .frame(minHeight: 48)
-        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
-        .padding(.top, 10)
+        .settingsRowPadding()
     }
 
     private var updateTitle: String {
@@ -336,42 +302,39 @@ struct SettingsView: View {
             Button("Сбросить…", role: .destructive) {
                 resetConfirmationVisible = true
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(AppTheme.danger)
-            .pointerStyle(model.canChangeAppliedSettings ? .link : nil)
+            .buttonStyle(AppLinkButtonStyle(role: .danger, font: AppFont.label))
             .disabled(!model.canChangeAppliedSettings)
 
             Spacer()
 
             Button("Отмена", action: cancelEditing)
-                .buttonStyle(SettingsSecondaryButtonStyle())
+                .buttonStyle(AppButtonStyle(.secondary))
                 .disabled(!model.canChangeAppliedSettings)
 
             Button("Сохранить") {
                 Task { if await model.save() { close(presentation) } }
             }
-            .buttonStyle(SettingsSaveButtonStyle())
+            .buttonStyle(AppButtonStyle(.primary))
             .disabled(!model.canChangeAppliedSettings)
             .keyboardShortcut(.return, modifiers: .command)
         }
-        .padding(.horizontal, 16)
-        .frame(height: 48)
-        .overlay(alignment: .top) { HairlineDivider() }
+        .padding(.horizontal, AppSpacing.gutter)
+        .frame(height: AppSpacing.footerHeight)
+        .overlay(alignment: .top) { Hairline() }
     }
 
     @ViewBuilder
     private var settingsFeedbackBar: some View {
         if let feedback = settingsFeedback {
             Text(feedback.text)
-                .font(.system(size: 10))
+                .font(AppFont.helper)
                 .foregroundStyle(feedback.color)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, AppSpacing.gutter)
                 .padding(.vertical, 7)
                 .background(AppTheme.window)
-                .overlay(alignment: .top) { HairlineDivider() }
+                .overlay(alignment: .top) { Hairline() }
                 .accessibilityElement(children: .combine)
         }
     }
@@ -416,109 +379,5 @@ struct SettingsView: View {
     private var settingsFeedback: (text: String, color: Color)? {
         guard let feedback = model.feedback else { return nil }
         return (feedback.text, feedback.isError ? AppTheme.danger : AppTheme.accent)
-    }
-}
-
-struct SettingsSecondaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        StyleBody(configuration: configuration)
-    }
-
-    private struct StyleBody: View {
-        let configuration: ButtonStyleConfiguration
-
-        @Environment(\.isEnabled) private var isEnabled
-        @State private var isHovering = false
-
-        var body: some View {
-            configuration.label
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(
-                    SettingsSecondaryButtonStyle.foreground(isEnabled: isEnabled)
-                )
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(
-                    SettingsSecondaryButtonStyle.background(
-                        isEnabled: isEnabled,
-                        isHovering: isHovering,
-                        isPressed: configuration.isPressed
-                    ),
-                    in: RoundedRectangle(cornerRadius: 7)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 7)
-                        .stroke(
-                            SettingsSecondaryButtonStyle.border(isEnabled: isEnabled),
-                            lineWidth: 1
-                        )
-                }
-                .pointerStyle(isEnabled ? .link : nil)
-                .onHover { isHovering = $0 }
-        }
-    }
-
-    static func foreground(isEnabled: Bool) -> Color {
-        isEnabled ? AppTheme.text : AppTheme.textFaint
-    }
-
-    static func background(
-        isEnabled: Bool,
-        isHovering: Bool,
-        isPressed: Bool
-    ) -> Color {
-        guard isEnabled else { return AppTheme.surface }
-        return isHovering || isPressed ? AppTheme.surface : AppTheme.raised
-    }
-
-    static func border(isEnabled: Bool) -> Color {
-        isEnabled ? AppTheme.lineStrong : AppTheme.line
-    }
-}
-
-struct SettingsSaveButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        StyleBody(configuration: configuration)
-    }
-
-    private struct StyleBody: View {
-        let configuration: ButtonStyleConfiguration
-
-        @Environment(\.isEnabled) private var isEnabled
-        @State private var isHovering = false
-
-        var body: some View {
-            configuration.label
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(
-                    SettingsSaveButtonStyle.foreground(isEnabled: isEnabled)
-                )
-                .padding(.horizontal, 14)
-                .frame(minWidth: 92, minHeight: 32)
-                .background(
-                    SettingsSaveButtonStyle.background(
-                        isEnabled: isEnabled,
-                        isHovering: isHovering,
-                        isPressed: configuration.isPressed
-                    ),
-                    in: RoundedRectangle(cornerRadius: 7)
-                )
-                .offset(y: configuration.isPressed && isEnabled ? 1 : 0)
-                .pointerStyle(isEnabled ? .link : nil)
-                .onHover { isHovering = $0 }
-        }
-    }
-
-    static func foreground(isEnabled: Bool) -> Color {
-        isEnabled ? .white : AppTheme.textFaint
-    }
-
-    static func background(
-        isEnabled: Bool,
-        isHovering: Bool,
-        isPressed: Bool
-    ) -> Color {
-        guard isEnabled else { return AppTheme.line }
-        return isHovering || isPressed ? AppTheme.accentHover : AppTheme.accent
     }
 }

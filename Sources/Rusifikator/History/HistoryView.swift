@@ -39,10 +39,7 @@ struct HistoryRetryButton: View {
         ) {
             history.retryPersistence()
         }
-        .font(.system(size: 10, weight: .medium))
-        .buttonStyle(.plain)
-        .foregroundStyle(AppTheme.accent)
-        .pointerStyle(history.canRetryPersistence ? .link : nil)
+        .buttonStyle(AppLinkButtonStyle())
         .disabled(!history.canRetryPersistence)
     }
 }
@@ -109,7 +106,7 @@ struct HistoryView: View {
                         }
                     }
                     .padding(.top, PopoverLayout.contentTopInset)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, AppSpacing.gutter)
                     .padding(.bottom, Self.listBottomInset)
                 }
                 .scrollBounceBehavior(.basedOnSize)
@@ -153,18 +150,18 @@ struct HistoryView: View {
     private func persistenceError(_ message: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+                .foregroundStyle(AppTheme.warning)
 
             Text(message)
-                .font(.system(size: 10))
+                .font(AppFont.helper)
                 .foregroundStyle(AppTheme.textSoft)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             HistoryRetryButton(history: history)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, AppSpacing.gutter)
         .padding(.vertical, 8)
-        .background(AppTheme.raised)
+        .background(AppTheme.warningSoft)
     }
 
     private var toolbar: some View {
@@ -174,8 +171,6 @@ struct HistoryView: View {
         ) {
             HeaderIconButton(
                 systemImage: "chevron.left",
-                size: 14,
-                weight: .medium,
                 help: "Вернуться к тексту",
                 accessibilityLabel: "Вернуться к тексту",
                 action: close
@@ -183,7 +178,6 @@ struct HistoryView: View {
         } trailing: {
             HeaderIconButton(
                 systemImage: "trash",
-                size: 14,
                 help: "Очистить историю",
                 accessibilityLabel: "Очистить историю"
             ) {
@@ -200,11 +194,11 @@ struct HistoryView: View {
                 .foregroundStyle(AppTheme.textFaint)
 
             Text("Здесь появятся последние обработанные тексты")
-                .font(.system(size: 12, weight: .medium))
+                .font(AppFont.row)
                 .foregroundStyle(AppTheme.textSoft)
 
             Text("Они хранятся только на этом Mac и не добавляются в новые запросы.")
-                .font(.system(size: 10))
+                .font(AppFont.helper)
                 .foregroundStyle(AppTheme.textFaint)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 250)
@@ -226,19 +220,19 @@ struct HistoryView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(date)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(AppTheme.accent)
+                        .font(AppFont.helperStrong)
+                        .foregroundStyle(AppTheme.textSoft)
 
                     Spacer()
 
                     Text(characterCount)
-                        .font(.system(size: 10))
+                        .font(AppFont.helper)
                         .monospacedDigit()
                         .foregroundStyle(AppTheme.textFaint)
                 }
 
                 Text(entry.result)
-                    .font(.system(size: 12))
+                    .font(AppFont.body)
                     .foregroundStyle(AppTheme.text)
                     .lineLimit(Self.previewLineLimit)
                     .multilineTextAlignment(.leading)
@@ -248,33 +242,28 @@ struct HistoryView: View {
                         alignment: .topLeading
                     )
             }
-            .padding(.horizontal, 12)
+            .padding(.leading, 12)
+            .padding(.trailing, TextSurfaceAccessory.size + 12)
             .padding(.vertical, 8)
             .frame(height: Self.rowHeight, alignment: .top)
-            .background(AppTheme.raised, in: RoundedRectangle(cornerRadius: 9))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9)
-                    .stroke(AppTheme.line, lineWidth: 1)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 9))
         }
-        .buttonStyle(.plain)
-        .pointerStyle(.link)
+        .buttonStyle(HistoryRowButtonStyle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             "\(date). \(characterCount). \(preview)"
         )
         .accessibilityHint("Открывает исходный и готовый текст")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { openEntry(entry.id) }
         .overlay(alignment: .trailing) {
             copyButton(for: entry)
-                .padding(.trailing, TextSurfaceAccessory.inset + 2)
+                .padding(.trailing, 6)
         }
     }
 
     private func copyButton(for entry: HistoryEntry) -> some View {
         CopyTextButton(
-            isConfirming: copyConfirmation.copiedEntryID == entry.id,
-            surface: AppTheme.raised
+            isConfirming: copyConfirmation.copiedEntryID == entry.id
         ) {
             copy(entry)
         }
@@ -298,6 +287,36 @@ struct HistoryView: View {
         formatter.setLocalizedDateFormatFromTemplate("d MMM, HH:mm")
         return formatter
     }()
+}
+
+private struct HistoryRowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        StyleBody(configuration: configuration)
+    }
+
+    private struct StyleBody: View {
+        let configuration: ButtonStyleConfiguration
+
+        @State private var isHovering = false
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: AppRadius.row)
+            configuration.label
+                .background(wash, in: shape)
+                .background(AppTheme.raised, in: shape)
+                .overlay {
+                    shape.strokeBorder(AppTheme.line, lineWidth: 1)
+                }
+                .contentShape(shape)
+                .pointerStyle(.link)
+                .onHover { isHovering = $0 }
+        }
+
+        private var wash: Color {
+            if configuration.isPressed { return AppTheme.pressedTint }
+            return isHovering ? AppTheme.hoverTint : .clear
+        }
+    }
 }
 
 struct HistoryDetailView: View {
@@ -337,11 +356,11 @@ struct HistoryDetailView: View {
                     "Эта запись не меняет текст в редакторе",
                     systemImage: "lock.fill"
                 )
-                .font(.system(size: 10))
+                .font(AppFont.helper)
                 .foregroundStyle(AppTheme.textFaint)
                 .frame(height: 30, alignment: .bottomLeading)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, AppSpacing.gutter)
             .padding(.top, PopoverLayout.contentTopInset)
             .padding(.bottom, 12)
         }
@@ -358,8 +377,6 @@ struct HistoryDetailView: View {
             leading: {
                 HeaderIconButton(
                     systemImage: "chevron.left",
-                    size: 14,
-                    weight: .medium,
                     help: "Вернуться к истории",
                     accessibilityLabel: "Вернуться к истории",
                     action: close
@@ -369,9 +386,7 @@ struct HistoryDetailView: View {
     }
 
     private func sectionTitle(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(AppTheme.textSoft)
+        SectionLabel(title)
             .frame(height: 22)
     }
 

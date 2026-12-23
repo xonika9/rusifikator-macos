@@ -116,8 +116,8 @@ final class EditorResultSurfaceTests: XCTestCase {
             let textColor = try resolve(textView.textColor, in: appearance)
             let placeholderColor = try resolve(placeholder.textColor, in: appearance)
             let caretColor = try resolve(textView.insertionPointColor, in: appearance)
-            let raised = try resolve(NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), in: appearance)
-            let surface = try resolve(NSColor(srgbRed: 0.957, green: 0.961, blue: 0.953, alpha: 1), in: appearance)
+            let raised = try resolve(NSColor(AppTheme.raised), in: appearance)
+            let surface = try resolve(NSColor(AppTheme.surface), in: appearance)
 
             XCTAssertGreaterThanOrEqual(
                 contrast(textColor, over: raised), 4.5,
@@ -255,128 +255,6 @@ final class EditorResultSurfaceTests: XCTestCase {
         await history.flushPendingPersistence()
     }
 
-    func testDisabledButtonStylesUseDesignPaletteAndIgnoreHover() {
-        _ = NSApplication.shared
-
-        assertColor(
-            PrototypePrimaryButtonStyle.foreground(isEnabled: true, state: .ready),
-            equals: .white
-        )
-        assertColor(
-            PrototypePrimaryButtonStyle.background(
-                isEnabled: true, state: .ready, isHovering: false, isPressed: false
-            ),
-            equals: AppTheme.accent
-        )
-        assertColor(
-            PrototypePrimaryButtonStyle.background(
-                isEnabled: true, state: .ready, isHovering: true, isPressed: false
-            ),
-            equals: AppTheme.accentHover
-        )
-        assertColor(
-            PrototypePrimaryButtonStyle.background(
-                isEnabled: true, state: .ready, isHovering: false, isPressed: true
-            ),
-            equals: AppTheme.accentHover
-        )
-        assertColor(
-            PrototypePrimaryButtonStyle.foreground(isEnabled: false, state: .ready),
-            equals: AppTheme.textFaint
-        )
-        assertColor(
-            PrototypePrimaryButtonStyle.background(
-                isEnabled: false, state: .ready, isHovering: true, isPressed: true
-            ),
-            equals: AppTheme.line
-        )
-
-        assertColor(
-            PrototypePrimaryButtonStyle.foreground(isEnabled: true, state: .loading),
-            equals: AppTheme.text
-        )
-        assertColor(
-            PrototypePrimaryButtonStyle.background(
-                isEnabled: true, state: .loading, isHovering: false, isPressed: false
-            ),
-            equals: AppTheme.surface
-        )
-        assertColor(
-            PrototypePrimaryButtonStyle.background(
-                isEnabled: true, state: .loading, isHovering: true, isPressed: false
-            ),
-            equals: AppTheme.line.opacity(0.55)
-        )
-        assertColor(
-            PrototypePrimaryButtonStyle.background(
-                isEnabled: true, state: .loading, isHovering: false, isPressed: true
-            ),
-            equals: AppTheme.line
-        )
-
-        assertColor(
-            SettingsSecondaryButtonStyle.foreground(isEnabled: true),
-            equals: AppTheme.text
-        )
-        assertColor(
-            SettingsSecondaryButtonStyle.foreground(isEnabled: false),
-            equals: AppTheme.textFaint
-        )
-        assertColor(
-            SettingsSecondaryButtonStyle.background(
-                isEnabled: true, isHovering: false, isPressed: false
-            ),
-            equals: AppTheme.raised
-        )
-        assertColor(
-            SettingsSecondaryButtonStyle.background(
-                isEnabled: true, isHovering: true, isPressed: false
-            ),
-            equals: AppTheme.surface
-        )
-        assertColor(
-            SettingsSecondaryButtonStyle.background(
-                isEnabled: false, isHovering: true, isPressed: true
-            ),
-            equals: AppTheme.surface
-        )
-        assertColor(
-            SettingsSecondaryButtonStyle.border(isEnabled: true),
-            equals: AppTheme.lineStrong
-        )
-        assertColor(
-            SettingsSecondaryButtonStyle.border(isEnabled: false),
-            equals: AppTheme.line
-        )
-
-        assertColor(
-            SettingsSaveButtonStyle.foreground(isEnabled: true),
-            equals: .white
-        )
-        assertColor(
-            SettingsSaveButtonStyle.foreground(isEnabled: false),
-            equals: AppTheme.textFaint
-        )
-        assertColor(
-            SettingsSaveButtonStyle.background(
-                isEnabled: true, isHovering: false, isPressed: false
-            ),
-            equals: AppTheme.accent
-        )
-        assertColor(
-            SettingsSaveButtonStyle.background(
-                isEnabled: true, isHovering: true, isPressed: false
-            ),
-            equals: AppTheme.accentHover
-        )
-        assertColor(
-            SettingsSaveButtonStyle.background(
-                isEnabled: false, isHovering: true, isPressed: true
-            ),
-            equals: AppTheme.line
-        )
-    }
-
     func testPrimaryActionDisabledWhileSettingsSaveButCancelRemainsAvailable() async throws {
         _ = NSApplication.shared
         let api = ResultSurfaceAPI()
@@ -434,23 +312,6 @@ final class EditorResultSurfaceTests: XCTestCase {
         XCTAssertTrue(didSave)
         XCTAssertFalse(settings.isSaving)
         XCTAssertTrue(settings.canChangeAppliedSettings)
-    }
-
-    private func assertColor(
-        _ color: Color,
-        equals expected: Color,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        guard let actual = NSColor(color).usingColorSpace(.sRGB),
-              let target = NSColor(expected).usingColorSpace(.sRGB) else {
-            XCTFail("Could not resolve colors in sRGB", file: file, line: line)
-            return
-        }
-        XCTAssertEqual(actual.redComponent, target.redComponent, accuracy: 0.002, file: file, line: line)
-        XCTAssertEqual(actual.greenComponent, target.greenComponent, accuracy: 0.002, file: file, line: line)
-        XCTAssertEqual(actual.blueComponent, target.blueComponent, accuracy: 0.002, file: file, line: line)
-        XCTAssertEqual(actual.alphaComponent, target.alphaComponent, accuracy: 0.002, file: file, line: line)
     }
 
     func testStreamingPreviewDropsSelectionFocusAndCopyCommandsAfterCompletedResult() async throws {

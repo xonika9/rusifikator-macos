@@ -118,6 +118,7 @@ struct AlignedTextView: NSViewRepresentable {
         let textView = container.textView
         textView.isSelectable = true
         textView.textColor = NSColor(AppTheme.text)
+        textView.insertionPointColor = NSColor(AppTheme.accent)
         textView.font = .systemFont(ofSize: 13)
         textView.textContainerInset = NSSize(width: 10, height: 9)
         textView.textContainer?.lineFragmentPadding = 0
