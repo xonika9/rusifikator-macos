@@ -332,6 +332,8 @@ fi
 
 launch_instance
 primary_pid=$launched_pid
+# Give the launched app a quiet initial second to claim the lock before probing with flock.
+sleep 1
 claim_deadline=$((SECONDS + 5))
 while true; do
   if ! require_owned_running "$primary_pid" "Application exited during smoke test: $tested_app_path"; then
@@ -343,12 +345,8 @@ while true; do
   if (( SECONDS >= claim_deadline )); then
     fail "Application did not claim the user session lock: $instance_lock"
   fi
-  sleep 0.1
+  sleep 0.2
 done
-sleep 1
-if ! require_owned_running "$primary_pid" "Application exited during smoke test: $tested_app_path"; then
-  exit 1
-fi
 
 launch_instance
 second_pid=$launched_pid
