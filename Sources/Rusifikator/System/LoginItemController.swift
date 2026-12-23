@@ -87,7 +87,7 @@ final class MainAppLoginItemService: LoginItemServicing {
         let fallback: LaunchAgentLoginItemService?
         if let executableURL = bundle.executableURL,
            bundle.bundleURL.standardizedFileURL.path.hasPrefix("/Applications/") {
-            let identifier = bundle.bundleIdentifier ?? "dev.gotacat.Rusifikator"
+            let identifier = bundle.bundleIdentifier ?? InstanceIdentity.fallbackBundleIdentifier
             let plistURL = fileManager.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
                 .appendingPathComponent("\(identifier).plist")
@@ -138,16 +138,12 @@ final class MainAppLoginItemService: LoginItemServicing {
     }
 
     func unregister() throws {
-        switch service.status {
-        case .notFound, .notRegistered:
-            try fallback?.unregister()
-        case .enabled, .requiresApproval:
-            try fallback?.unregister()
-            try service.unregister()
-        @unknown default:
-            try fallback?.unregister()
-            try service.unregister()
+        let status = service.status
+        try fallback?.unregister()
+        guard status != .notFound, status != .notRegistered else {
+            return
         }
+        try service.unregister()
     }
 
     func openSystemSettings() {

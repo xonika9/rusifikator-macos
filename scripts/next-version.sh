@@ -1,9 +1,5 @@
 #!/bin/zsh
 
-# Prints the calendar version of the next release: YY.M.D.N, where the date is
-# today's in Moscow and N continues that day's sequence of release tags.
-# Reads local tags only, so fetch the public ones first.
-
 set -euo pipefail
 
 repo_root=${0:A:h:h}

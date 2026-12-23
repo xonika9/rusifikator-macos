@@ -1,7 +1,5 @@
 #!/bin/zsh
 
-# Builds the installable disk image from the already packaged application.
-
 set -euo pipefail
 
 source "${0:A:h}/release-metadata.sh"
@@ -17,15 +15,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# ditto keeps symlinks and code signatures inside the bundle intact.
 ditto "$app_path" "$staging_root/Rusifikator.app"
 ln -s /Applications "$staging_root/Applications"
 
 install -d "$release_dir"
 rm -f "$dmg_path"
-# ULMO is the LZMA-compressed UDIF format: the image stays a plain mountable
-# volume, but compresses noticeably better than UDZO's zlib. LZMA images mount
-# on macOS 10.15 and newer; the application itself already requires macOS 26.
 hdiutil create \
   -volname "Русификатор $display_version" \
   -srcfolder "$staging_root" \

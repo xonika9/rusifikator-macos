@@ -4,59 +4,45 @@ import SwiftUI
 @Observable
 @MainActor
 final class HistoryCopyConfirmation {
-    private(set) var copiedEntryID: HistoryEntry.ID?
-
     @ObservationIgnored
-    private let clipboard: any ClipboardService
+    private let confirmation: CopyConfirmation
 
-    @ObservationIgnored
-    private let clock: any NetworkClock
-
-    @ObservationIgnored
-    private var confirmationTask: Task<Void, Never>?
-
-    @ObservationIgnored
-    private var confirmationToken: UUID?
+    var copiedEntryID: HistoryEntry.ID? {
+        confirmation.copiedID
+    }
 
     init(
         clipboard: any ClipboardService = SystemClipboardService(),
         clock: any NetworkClock = ContinuousNetworkClock()
     ) {
-        self.clipboard = clipboard
-        self.clock = clock
+        confirmation = CopyConfirmation(clipboard: clipboard, clock: clock)
     }
 
     @discardableResult
     func copy(_ entry: HistoryEntry) -> Bool {
-        guard clipboard.copy(entry.result) else {
-            clear()
-            return false
-        }
-        copiedEntryID = entry.id
-        confirmationTask?.cancel()
-        let token = UUID()
-        confirmationToken = token
-        let deadline = clock.now.advanced(by: .seconds(1.5))
-        confirmationTask = Task { [weak self, clock] in
-            try? await clock.sleep(until: deadline)
-            guard !Task.isCancelled else {
-                return
-            }
-            guard let self, self.confirmationToken == token else {
-                return
-            }
-            self.copiedEntryID = nil
-            self.confirmationToken = nil
-            self.confirmationTask = nil
-        }
-        return true
+        confirmation.copy(entry.result, id: entry.id)
     }
 
     func clear() {
-        confirmationTask?.cancel()
-        confirmationTask = nil
-        confirmationToken = nil
-        copiedEntryID = nil
+        confirmation.clear()
+    }
+}
+
+struct HistoryRetryButton: View {
+    let history: HistoryStore
+
+    var body: some View {
+        Button(
+            history.isRetryingPersistence
+                ? "Сохранение…"
+                : "Повторить"
+        ) {
+            history.retryPersistence()
+        }
+        .font(.system(size: 10, weight: .medium))
+        .buttonStyle(.plain)
+        .foregroundStyle(AppTheme.accent)
+        .disabled(!history.canRetryPersistence)
     }
 }
 
@@ -65,8 +51,6 @@ struct HistoryView: View {
     private static let rowSpacing: CGFloat = 8
     private static let listBottomInset: CGFloat = 10
 
-    /// Все записи должны помещаться на экран целиком, поэтому высота карточки
-    /// выводится из окна, а не подбирается на глаз.
     private static let rowHeight: CGFloat = {
         let count = CGFloat(HistoryStore.maximumEntryCount)
         let free = PopoverLayout.height
@@ -127,8 +111,6 @@ struct HistoryView: View {
                     .padding(.horizontal, 16)
                     .padding(.bottom, Self.listBottomInset)
                 }
-                // Все записи помещаются на экран, поэтому список не должен
-                // пружинить: прокручивать здесь нечего.
                 .scrollBounceBehavior(.basedOnSize)
             }
         }
@@ -177,17 +159,7 @@ struct HistoryView: View {
                 .foregroundStyle(AppTheme.textSoft)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            Button(
-                history.isRetryingPersistence
-                    ? "Сохранение…"
-                    : "Повторить"
-            ) {
-                history.retryPersistence()
-            }
-            .font(.system(size: 10, weight: .medium))
-            .buttonStyle(.plain)
-            .foregroundStyle(AppTheme.accent)
-            .disabled(!history.canRetryPersistence)
+            HistoryRetryButton(history: history)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -199,28 +171,24 @@ struct HistoryView: View {
             title: "История",
             subtitle: "последние \(HistoryStore.maximumEntryCount) обработок"
         ) {
-            Button(action: close) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(width: 30, height: 30)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(QuietIconButtonStyle())
-            .help("Вернуться к тексту")
-            .accessibilityLabel("Вернуться к тексту")
+            HeaderIconButton(
+                systemImage: "chevron.left",
+                size: 14,
+                weight: .medium,
+                help: "Вернуться к тексту",
+                accessibilityLabel: "Вернуться к тексту",
+                action: close
+            )
         } trailing: {
-            Button {
+            HeaderIconButton(
+                systemImage: "trash",
+                size: 14,
+                help: "Очистить историю",
+                accessibilityLabel: "Очистить историю"
+            ) {
                 clearConfirmationVisible = true
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 14))
-                    .frame(width: 30, height: 30)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(QuietIconButtonStyle())
             .disabled(history.entries.isEmpty)
-            .help("Очистить историю")
-            .accessibilityLabel("Очистить историю")
         }
     }
 
@@ -372,7 +340,7 @@ struct HistoryDetailView: View {
                 .frame(height: 30, alignment: .bottomLeading)
             }
             .padding(.horizontal, 16)
-            .padding(.top, 10)
+            .padding(.top, PopoverLayout.contentTopInset)
             .padding(.bottom, 12)
         }
         .background(AppTheme.window)
@@ -386,15 +354,14 @@ struct HistoryDetailView: View {
             title: "Обработка",
             subtitle: Self.dateFormatter.string(from: entry.createdAt),
             leading: {
-                Button(action: close) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 14, weight: .medium))
-                        .frame(width: 30, height: 30)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(QuietIconButtonStyle())
-                .help("Вернуться к истории")
-                .accessibilityLabel("Вернуться к истории")
+                HeaderIconButton(
+                    systemImage: "chevron.left",
+                    size: 14,
+                    weight: .medium,
+                    help: "Вернуться к истории",
+                    accessibilityLabel: "Вернуться к истории",
+                    action: close
+                )
             }
         )
     }
@@ -412,26 +379,14 @@ struct HistoryDetailView: View {
             isEditable: false,
             accessibilityLabel: "Расшифровка"
         )
-        .background(AppTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(AppTheme.line, lineWidth: 1)
-        }
+        .textSurfaceChrome()
     }
 
     private var resultSurface: some View {
         AlignedTextView(
             text: .constant(entry.result),
             isEditable: false,
-            trailingAccessoryButton: TextAccessoryButton(
-                size: CGSize(
-                    width: TextSurfaceAccessory.size,
-                    height: TextSurfaceAccessory.size
-                ),
-                inset: TextSurfaceAccessory.inset,
-                isEnabled: true
-            ),
+            trailingAccessoryButton: TextSurfaceAccessory.button(isEnabled: true),
             accessibilityLabel: "Готовый текст"
         )
         .overlay(alignment: .topTrailing) {
@@ -442,12 +397,7 @@ struct HistoryDetailView: View {
             )
             .padding(TextSurfaceAccessory.inset)
         }
-        .background(AppTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(AppTheme.line, lineWidth: 1)
-        }
+        .textSurfaceChrome()
     }
 
     private func copy() {

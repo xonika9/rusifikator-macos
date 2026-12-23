@@ -1,11 +1,6 @@
 import Foundation
 
-/// Turns an update-mechanism error code into a report the settings screen can
-/// show. Messages are fixed strings: nothing from the editor, the history or
-/// the provider ever reaches this path.
 enum UpdateErrorMapping {
-    // Codes come from Sparkle's `SUError` enumeration. They are spelled out
-    // here so the mapping can be tested on its own.
     static let sparkleErrorDomain = "SUSparkleErrorDomain"
     static let noUpdateCode = 1001
     static let installationCanceledCode = 4007
@@ -16,15 +11,11 @@ enum UpdateErrorMapping {
     private static let genericFailureMessage = "Не удалось проверить обновления. Попробуй позже."
 
     static func report(forError error: NSError) -> UpdateReport {
-        report(forErrorCode: error.code, domain: error.domain)
-    }
-
-    static func report(forErrorCode code: Int, domain: String) -> UpdateReport {
-        guard domain == sparkleErrorDomain else {
+        guard error.domain == sparkleErrorDomain else {
             return .failed(message: genericFailureMessage)
         }
 
-        switch code {
+        switch error.code {
         case noUpdateCode:
             return .noUpdateFound
 

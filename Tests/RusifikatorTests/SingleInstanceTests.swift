@@ -38,7 +38,6 @@ final class InstanceLockTests: XCTestCase {
     func testConcurrentStartupLetsExactlyOneClaimSucceed() throws {
         let attempts = 32
         let url = lockURL
-        // Create the directory once so the race is only about the lock itself.
         try FileManager.default.createDirectory(
             at: directory,
             withIntermediateDirectories: true
@@ -146,8 +145,6 @@ final class InstanceLockTests: XCTestCase {
         let follower = InstanceLock(url: lockURL)
         XCTAssertFalse(try follower.acquire())
 
-        // Dropping the owner without releasing models a process that died
-        // without cleaning up: the kernel drops the lock with the descriptor.
         crashed = nil
 
         XCTAssertTrue(try follower.acquire())

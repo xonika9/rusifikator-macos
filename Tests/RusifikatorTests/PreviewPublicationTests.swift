@@ -4,22 +4,29 @@ import XCTest
 
 @MainActor
 final class PreviewPublicationTests: XCTestCase {
-    func testDefaultClockContinuesAndRestartsAfterIdle() async {
+    func testInitialBurstPublishesOnlyLatestValue() async {
+        var publications: [String] = []
+        let publication = PreviewPublication { publications.append($0) }
+        defer { publication.cancel() }
+        for index in 0..<10_000 {
+            publication.receive("fragment \(index)")
+        }
+        await waitUntilPublication { !publications.isEmpty }
+        XCTAssertEqual(publications, ["fragment 9999"])
+    }
+
+    func testDefaultClockContinuesAndRestartsAfterIdle() async throws {
         var values: [String] = []
         let publication = PreviewPublication { values.append($0) }
         defer { publication.cancel() }
         publication.receive("first")
-        await waitUntil { values == ["first"] }
+        await waitUntilPublication { values == ["first"] }
         publication.receive("second")
         publication.receive("latest")
-        await waitUntil { values == ["first", "latest"] }
-        // Observe the actual worker becoming idle, rather than guessing how long it sleeps.
-        await waitUntil {
-            Mirror(reflecting: publication).children.first { $0.label == "delivery" }
-                .map { Mirror(reflecting: $0.value).children.isEmpty } == true
-        }
+        await waitUntilPublication { values == ["first", "latest"] }
+        try await Task.sleep(for: .milliseconds(150))
         publication.receive("restart")
-        await waitUntil { values == ["first", "latest", "restart"] }
+        await waitUntilPublication { values == ["first", "latest", "restart"] }
     }
 
     func testControlledClockCoalescesNextDeliveryAndRestartsAfterIdle() async {
@@ -28,20 +35,18 @@ final class PreviewPublicationTests: XCTestCase {
         let publication = PreviewPublication(clock: clock) { values.append($0) }
         defer { publication.cancel() }
         publication.receive("first")
-        await waitUntil { values == ["first"] && clock.sleepingCount == 1 }
+        await waitUntilPublication { values == ["first"] && clock.sleepingCount == 1 }
         publication.receive("second")
         publication.receive("latest")
         clock.advance(by: .milliseconds(99))
         XCTAssertEqual(values, ["first"])
         clock.advance(by: .milliseconds(1))
-        await waitUntil { values == ["first", "latest"] && clock.sleepingCount == 1 }
+        await waitUntilPublication { values == ["first", "latest"] && clock.sleepingCount == 1 }
         clock.advance(by: .milliseconds(100))
-        await waitUntil {
-            Mirror(reflecting: publication).children.first { $0.label == "delivery" }
-                .map { Mirror(reflecting: $0.value).children.isEmpty } == true
-        }
+        await waitUntilPublication { clock.sleepingCount == 0 }
+        await Task { @MainActor in }.value
         publication.receive("restart")
-        await waitUntil { values == ["first", "latest", "restart"] && clock.sleepingCount == 1 }
+        await waitUntilPublication { values == ["first", "latest", "restart"] && clock.sleepingCount == 1 }
         publication.receive("cancelled")
         publication.cancel()
         clock.advance(by: .milliseconds(100))
@@ -49,7 +54,7 @@ final class PreviewPublicationTests: XCTestCase {
         XCTAssertEqual(values, ["first", "latest", "restart"])
     }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool) async {
+    private func waitUntilPublication(_ condition: @MainActor () -> Bool) async {
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         while !condition() && ContinuousClock.now < deadline { await Task.yield() }
         XCTAssertTrue(condition(), "Expected publication state before deadline")

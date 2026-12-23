@@ -8,8 +8,6 @@ protocol AsyncCredentialStoring: Sendable {
     func deleteAPIKey(operation: CredentialWriteOperation) async throws
 }
 
-/// Carries write admission across the backend and main-actor settings snapshot.
-/// Shutdown waits for snapshot application only if its backend write started.
 final class CredentialWriteOperation: Sendable {
     private let started = Mutex(false)
     var hasStarted: Bool { started.withLock { $0 } }
@@ -74,12 +72,10 @@ actor AsyncCredentialStore: AsyncCredentialStoring {
         try store.deleteAPIKey()
     }
 
-    /// Immediate admission barrier, even when the actor is in a blocked read.
     nonisolated func beginShutdown() {
         admission.withLock { $0.closed = true }
     }
 
-    /// Does not queue behind reads and does not wait for unstarted writes.
     nonisolated func flushStartedWrites() async {
         await withCheckedContinuation { continuation in
             let finished = admission.withLock { state in

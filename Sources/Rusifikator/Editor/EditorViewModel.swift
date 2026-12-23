@@ -74,7 +74,10 @@ final class EditorViewModel {
     private(set) var previewText = ""
     private(set) var result: String?
     private(set) var errorMessage: String?
-    private(set) var copiedConfirmationVisible = false
+
+    var copiedConfirmationVisible: Bool {
+        copyConfirmation.copiedID != nil
+    }
 
     @ObservationIgnored
     private let credentials: any AsyncCredentialStoring
@@ -83,7 +86,7 @@ final class EditorViewModel {
     private let apiClient: any EditorAPIClient
 
     @ObservationIgnored
-    private let clipboard: any ClipboardService
+    private let copyConfirmation: CopyConfirmation
 
     @ObservationIgnored
     private let history: (any HistoryRecording)?
@@ -98,16 +101,7 @@ final class EditorViewModel {
     private var previewPublication: PreviewPublication?
 
     @ObservationIgnored
-    private var copyConfirmationID: UUID?
-
-    @ObservationIgnored
-    private var copyConfirmationTask: Task<Void, Never>?
-
-    @ObservationIgnored
     private let now: @Sendable () -> Date
-
-    @ObservationIgnored
-    private let clock: any NetworkClock
 
     @ObservationIgnored
     private var hiddenSince: Date?
@@ -115,8 +109,6 @@ final class EditorViewModel {
     @ObservationIgnored
     private(set) var idleResetIsPending = false
 
-    /// How long the popover has to stay closed before the next opening starts
-    /// from a clean editor.
     static let idleResetInterval: TimeInterval = 120
 
     init(
@@ -129,10 +121,9 @@ final class EditorViewModel {
     ) {
         self.credentials = credentials
         self.apiClient = apiClient
-        self.clipboard = clipboard
+        self.copyConfirmation = CopyConfirmation(clipboard: clipboard, clock: clock)
         self.history = history
         self.now = now
-        self.clock = clock
     }
 
     var canSubmit: Bool {
@@ -216,7 +207,6 @@ final class EditorViewModel {
     func failSubmission(message: String) {
         guard canSubmit else { return }
         invalidateActiveRequest()
-        previewText = ""
         result = nil
         errorMessage = message
         hideCopyConfirmation()
@@ -246,8 +236,6 @@ final class EditorViewModel {
         resetTransientState()
     }
 
-    /// Drops the working text and every transient marker around it. History is
-    /// a separate store and is never touched here.
     private func resetTransientState() {
         result = nil
         errorMessage = nil
@@ -256,13 +244,10 @@ final class EditorViewModel {
         state = .empty
     }
 
-    /// The popover became hidden. The waiting period is measured with the wall
-    /// clock, so time spent with the Mac asleep counts just like any other.
     func popoverDidHide() {
         hiddenSince = now()
     }
 
-    /// The popover is about to be shown again.
     func popoverWillShow() {
         if let hiddenSince,
            now().timeIntervalSince(hiddenSince) >= Self.idleResetInterval {
@@ -273,9 +258,6 @@ final class EditorViewModel {
         guard idleResetIsPending else {
             return
         }
-        // A request that is already running is never sacrificed for a cleanup:
-        // it finishes, lands in history, and the reset waits for the next
-        // opening.
         guard state != .loading else {
             return
         }
@@ -288,29 +270,7 @@ final class EditorViewModel {
         guard let result, state == .success else {
             return
         }
-
-        guard clipboard.copy(result) else {
-            hideCopyConfirmation()
-            return
-        }
-        copyConfirmationTask?.cancel()
-        let confirmationID = UUID()
-        copyConfirmationID = confirmationID
-        copiedConfirmationVisible = true
-        let deadline = clock.now.advanced(by: .seconds(1.5))
-
-        copyConfirmationTask = Task { [weak self, clock] in
-            try? await clock.sleep(until: deadline)
-            guard !Task.isCancelled else {
-                return
-            }
-            guard self?.copyConfirmationID == confirmationID else {
-                return
-            }
-            self?.copyConfirmationID = nil
-            self?.copiedConfirmationVisible = false
-            self?.copyConfirmationTask = nil
-        }
+        copyConfirmation.copy(result)
     }
 
     private var trimmedSource: String {
@@ -375,22 +335,13 @@ final class EditorViewModel {
     }
 
     private func hideCopyConfirmation() {
-        copyConfirmationTask?.cancel()
-        copyConfirmationTask = nil
-        copyConfirmationID = nil
-        copiedConfirmationVisible = false
+        copyConfirmation.clear()
     }
 
     private static func userMessage(for error: any Error) -> String {
-        if let error = error as? CredentialStoreError {
-            return error.localizedDescription
-        }
-        if let error = error as? APIError {
-            return error.localizedDescription
-        }
-        if let error = error as? SettingsValidationError {
-            return error.localizedDescription
-        }
-        return "Не удалось обработать текст. Попробуй ещё раз."
+        UserFacingError.message(
+            for: error,
+            fallback: "Не удалось обработать текст. Попробуй ещё раз."
+        )
     }
 }

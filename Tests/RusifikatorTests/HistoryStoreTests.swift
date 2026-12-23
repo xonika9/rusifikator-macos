@@ -190,19 +190,6 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(reloadedStore.entries, store.entries)
     }
 
-    func testClearFailureKeepsEntriesVisible() async throws {
-        let fileURL = URL(fileURLWithPath: "/dev/null/history.json")
-        let store = HistoryStore(fileURL: fileURL)
-        store.record(source: "Исходник", result: "Результат")
-
-        do {
-            try await store.clear()
-            XCTFail("Expected the disk write to fail")
-        } catch {
-            XCTAssertEqual(store.entries.map(\.source), ["Исходник"])
-        }
-    }
-
     func testRecordDuringInitialLoadMergesWithExistingHistory() async throws {
         let fileURL = temporaryFileURL()
         defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }

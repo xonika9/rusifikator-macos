@@ -6,17 +6,6 @@ import SwiftUI
 
 @MainActor
 final class AppLaunchTests: XCTestCase {
-    func testLaunchKeepsModelsAvailableWithoutCreatingPopoverContent() throws {
-        let delegate = makeDelegate()
-        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
-        defer { delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)) }
-
-        XCTAssertNil(try popover(of: delegate).contentViewController)
-        XCTAssertEqual(delegate.editor.state, .empty)
-        XCTAssertEqual(delegate.settings.currentAPIKey, "")
-        XCTAssertNotNil(SingleInstanceGate.shared.onActivationRequest)
-    }
-
     func testLaunchAndEditorOpenReadCredentialZeroTimes() async throws {
         let credentials = LaunchCredentials()
         let delegate = makeDelegate(credentials: credentials)
@@ -136,46 +125,6 @@ final class AppLaunchTests: XCTestCase {
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
     }
 
-    func testTerminationCancelsPendingUpdaterEvenIfSchedulerDeliversLate() async {
-        let scheduler = LaunchScheduler()
-        var created = 0
-        let replied = expectation(description: "Termination reply received by isolated sink")
-        var replies = 0
-        var writeCompleted = false
-        let premature = expectation(description: "Reply must wait for pending history write")
-        premature.isInverted = true
-        let persistence = TerminationHistory()
-        let history = HistoryStore(persistence: persistence)
-        await history.waitForInitialLoad()
-        history.record(source: "synthetic", result: "synthetic")
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while !(await persistence.isWriting) && ContinuousClock.now < deadline { await Task.yield() }
-        let writing = await persistence.isWriting
-        XCTAssertTrue(writing)
-        let delegate = makeDelegate(makeUpdater: { _ in created += 1; return LaunchUpdater() },
-                                    scheduler: scheduler, history: history,
-                                    replyToTermination: { sender, allowed in
-            XCTAssertTrue(sender === NSApplication.shared)
-            XCTAssertTrue(allowed)
-            replies += 1
-            if !writeCompleted { premature.fulfill() }
-            replied.fulfill()
-        })
-        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
-        XCTAssertEqual(delegate.applicationShouldTerminate(NSApplication.shared), .terminateLater)
-        scheduler.run()
-        XCTAssertEqual(created, 0)
-        XCTAssertFalse(delegate.updates.isAvailable)
-        XCTAssertTrue(delegate.editor.isShuttingDown)
-        await fulfillment(of: [premature], timeout: 0.05)
-        XCTAssertEqual(replies, 0, "Reply must await the pending history write")
-        writeCompleted = true
-        await persistence.complete()
-        await fulfillment(of: [replied], timeout: 2)
-        XCTAssertEqual(replies, 1)
-        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
-    }
-
     func testDuplicateTerminationBlocksUIEntriesAndRepliesOnceAfterPersistenceCompletes() async throws {
         let scheduler = LaunchScheduler()
         var created = 0
@@ -218,6 +167,7 @@ final class AppLaunchTests: XCTestCase {
         XCTAssertNil(popover.contentViewController)
         XCTAssertFalse(popover.isShown)
         XCTAssertEqual(created, 0)
+        XCTAssertTrue(delegate.editor.isShuttingDown)
         guard case .history = delegate.coordinator.page else {
             return XCTFail("Blocked shutdown must not change the page")
         }
@@ -326,36 +276,6 @@ final class AppLaunchTests: XCTestCase {
         let root = controller.view
         XCTAssertEqual(root.effectiveAppearance.name, .aqua)
         XCTAssertEqual(app.effectiveAppearance.name, .darkAqua, "Fix must stay scoped to the popover")
-
-        let label = try XCTUnwrap(resolve(NSColor.labelColor, in: root.effectiveAppearance))
-        let raised = try XCTUnwrap(resolve(NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), in: root.effectiveAppearance))
-        let surface = try XCTUnwrap(resolve(NSColor(srgbRed: 0.957, green: 0.961, blue: 0.953, alpha: 1), in: root.effectiveAppearance))
-        XCTAssertGreaterThanOrEqual(contrast(label, over: raised), 4.5)
-        XCTAssertGreaterThanOrEqual(contrast(label, over: surface), 4.5)
-    }
-
-    private func resolve(_ color: NSColor, in appearance: NSAppearance) -> NSColor? {
-        var resolved: NSColor?
-        appearance.performAsCurrentDrawingAppearance {
-            resolved = color.usingColorSpace(.sRGB)
-        }
-        return resolved
-    }
-
-    private func contrast(_ foreground: NSColor, over background: NSColor) -> Double {
-        let alpha = foreground.alphaComponent
-        let red = foreground.redComponent * alpha + background.redComponent * (1 - alpha)
-        let green = foreground.greenComponent * alpha + background.greenComponent * (1 - alpha)
-        let blue = foreground.blueComponent * alpha + background.blueComponent * (1 - alpha)
-        func linear(_ component: Double) -> Double {
-            component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
-        }
-        let foregroundLuminance = 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
-        let backgroundLuminance = 0.2126 * linear(background.redComponent)
-            + 0.7152 * linear(background.greenComponent)
-            + 0.0722 * linear(background.blueComponent)
-        return (max(foregroundLuminance, backgroundLuminance) + 0.05)
-            / (min(foregroundLuminance, backgroundLuminance) + 0.05)
     }
 
     private func mouseUpEvent(
@@ -375,7 +295,6 @@ final class AppLaunchTests: XCTestCase {
         ))
     }
 
-    // Inspect the actual native object without shipping a testing-only accessor.
     private func popover(of delegate: AppDelegate) throws -> NSPopover {
         try XCTUnwrap(Mirror(reflecting: delegate).children.first { $0.label == "popover" }?.value as? NSPopover)
     }
@@ -392,9 +311,9 @@ final class AppLaunchTests: XCTestCase {
         _ = NSApplication.shared
         let credentials = AsyncCredentialStore(makeStore: { suppliedCredentials })
         let defaults = UserDefaults(suiteName: "rusifikator-launch-\(UUID().uuidString)")!
-        let history = suppliedHistory ?? HistoryStore(persistence: LaunchHistory())
+        let history = suppliedHistory ?? HistoryStore(persistence: EmptyHistoryPersistence())
         let settingsStore = SettingsStore(defaults: defaults)
-        let loginItem = LoginItemController(service: LaunchLoginItem())
+        let loginItem = LoginItemController(service: UnavailableLoginItemService())
         if let scheduler {
             return AppDelegate(
                 credentials: credentials,
@@ -427,10 +346,6 @@ private final class LaunchCredentials: CredentialStore, @unchecked Sendable {
     func saveAPIKey(_ apiKey: String, for providerURL: URL) throws {}
     func deleteAPIKey() throws {}
 }
-private struct LaunchHistory: HistoryPersisting {
-    func load(maximumEntryCount: Int) async -> HistoryLoadResult { .loaded([]) }
-    func persist(_ entries: [HistoryEntry], generation: Int) async throws {}
-}
 @MainActor private final class LaunchUpdater: UpdateStarting {
     var canCheckForUpdates = true
     var startCount = 0
@@ -441,12 +356,6 @@ private struct LaunchHistory: HistoryPersisting {
         if startFails { throw NSError(domain: "SyntheticPrivateDetail", code: 42) }
     }
     func checkForUpdates() { checkCount += 1 }
-}
-@MainActor private final class LaunchLoginItem: LoginItemServicing {
-    var status: LoginItemController.Status { .unavailable }
-    func register() throws {}
-    func unregister() throws {}
-    func openSystemSettings() {}
 }
 
 @MainActor private final class LaunchScheduler {

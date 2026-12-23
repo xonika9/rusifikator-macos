@@ -1,7 +1,6 @@
 import Foundation
 import Darwin
 
-/// Incremental SSE framing works in bytes, so UTF-8 scalars may cross callbacks.
 struct StreamingResponseDecoder {
     static let maximumEventBytes = 1_024 * 1_024
     static let maximumTextBytes = 4 * 1_024 * 1_024
@@ -32,12 +31,11 @@ struct StreamingResponseDecoder {
                 return memchr(base.advanced(by: start), byte, buffer.count - start)
                     .map { base.distance(to: UnsafeRawPointer($0)) }
             }
-            // Cache both next separators: an absent CR must not cause a new
-            // full suffix scan for every LF in a large comment-only body.
-            var lf = position(of: 10, from: start)
-            var cr = position(of: 13, from: start)
+            // Cache both next separators so an absent CR does not rescan the suffix on every LF.
+            var nextLF = position(of: 10, from: start)
+            var nextCR = position(of: 13, from: start)
             while start < buffer.count {
-                let end = min(lf ?? buffer.count, cr ?? buffer.count)
+                let end = min(nextLF ?? buffer.count, nextCR ?? buffer.count)
                 try appendLine(buffer, from: start, to: end)
                 guard end < buffer.count else { break }
                 try endLine()
@@ -47,8 +45,8 @@ struct StreamingResponseDecoder {
                     sawCR = false
                     if buffer[start] == 10 { start += 1 }
                 }
-                if let next = lf, next < start { lf = position(of: 10, from: start) }
-                if let next = cr, next < start { cr = position(of: 13, from: start) }
+                if let next = nextLF, next < start { nextLF = position(of: 10, from: start) }
+                if let next = nextCR, next < start { nextCR = position(of: 13, from: start) }
             }
         }
         return oldBytes == textBytes ? nil : text
@@ -93,10 +91,8 @@ struct StreamingResponseDecoder {
         if valueStart < line.endIndex, line[valueStart] == 32 { valueStart += 1 }
         if hasData {
             event.append(10)
-            event.append(contentsOf: line[valueStart...])
-        } else {
-            event.append(contentsOf: line[valueStart...])
         }
+        event.append(contentsOf: line[valueStart...])
         hasData = true
         line.removeAll(keepingCapacity: true)
     }
@@ -112,13 +108,13 @@ struct StreamingResponseDecoder {
             event.removeAll(keepingCapacity: true)
             return
         }
+        guard event.withUnsafeBufferPointer({
+            FastReader.isValidUTF8(UnsafeRawBufferPointer($0))
+        }) else { throw APIError.invalidStreamingResponse }
         let chunk: Chunk
-        if let fast = event.withUnsafeBufferPointer({ FastReader.parse(UnsafeRawBufferPointer($0)) }) {
+        if let fast = event.withUnsafeBufferPointer({ FastReader.parseValidatedUTF8(UnsafeRawBufferPointer($0)) }) {
             chunk = fast
         } else {
-            guard event.withUnsafeBufferPointer({
-                FastReader.isValidUTF8(UnsafeRawBufferPointer($0))
-            }) else { throw APIError.invalidStreamingResponse }
             do { chunk = try jsonDecoder.decode(Chunk.self, from: Data(event)) }
             catch { throw APIError.invalidStreamingResponse }
         }
@@ -155,19 +151,14 @@ struct StreamingResponseDecoder {
     }
     private struct IgnoredValue: Decodable {}
 
-    /// Strict recogniser for the provider's streaming envelope. It accepts only
-    /// the canonical shape this client actually consumes and returns `nil` for
-    /// everything else, so `JSONDecoder` keeps its exact acceptance rules for
-    /// exotic payloads and malformed input.
     private enum FastReader {
         static func isValidUTF8(_ raw: UnsafeRawBufferPointer) -> Bool {
             let reader = Reader(bytes: raw)
             return reader.isValidUTF8()
         }
 
-        static func parse(_ raw: UnsafeRawBufferPointer) -> Chunk? {
+        static func parseValidatedUTF8(_ raw: UnsafeRawBufferPointer) -> Chunk? {
             var reader = Reader(bytes: raw)
-            guard reader.isValidUTF8() else { return nil }
             reader.skipWhitespace()
             guard let chunk = reader.parseEnvelope() else { return nil }
             reader.skipWhitespace()
@@ -247,14 +238,8 @@ struct StreamingResponseDecoder {
                     guard expect(0x3A) else { return nil }
                     skipWhitespace()
                     if keyMatches(key, "choices") {
-                        // Foundation keeps the first value of a duplicated key.
-                        if choices == nil {
-                            guard let parsed = parseChoices() else { return nil }
-                            choices = parsed
-                        } else {
-                            // Duplicate keys are left to JSONDecoder's rules.
-                            return nil
-                        }
+                        guard choices == nil, let parsed = parseChoices() else { return nil }
+                        choices = parsed
                     } else {
                         guard parseUnknownValue(depth: 0) else { return nil }
                     }
@@ -284,7 +269,6 @@ struct StreamingResponseDecoder {
                 }
                 guard let choice = parseChoice() else { return nil }
                 skipWhitespace()
-                // More than one choice is outside the supported shape.
                 guard expect(0x5D) else { return nil }
                 return [choice]
             }
@@ -302,27 +286,17 @@ struct StreamingResponseDecoder {
                     guard expect(0x3A) else { return nil }
                     skipWhitespace()
                     if keyMatches(key, "index") {
-                        if sawIndex { return nil }
-                        else {
-                            guard current == 0x30 else { return nil }
-                            index += 1
-                            // `0.5`, `01` and friends are not the canonical token.
-                            skipWhitespace()
-                            guard let next = current, next == 0x2C || next == 0x7D else { return nil }
-                            sawIndex = true
-                        }
+                        guard !sawIndex, current == 0x30 else { return nil }
+                        index += 1
+                        skipWhitespace()
+                        guard let next = current, next == 0x2C || next == 0x7D else { return nil }
+                        sawIndex = true
                     } else if keyMatches(key, "delta") {
-                        if delta != nil { return nil }
-                        else {
-                            guard let parsed = parseDelta() else { return nil }
-                            delta = parsed
-                        }
+                        guard delta == nil, let parsed = parseDelta() else { return nil }
+                        delta = parsed
                     } else if keyMatches(key, "finish_reason") {
-                        if sawFinishReason { return nil }
-                        else {
-                            guard parseStringOrNull(into: &finishReason) else { return nil }
-                            sawFinishReason = true
-                        }
+                        guard !sawFinishReason, parseStringOrNull(into: &finishReason) else { return nil }
+                        sawFinishReason = true
                     } else {
                         guard parseUnknownValue(depth: 0) else { return nil }
                     }
@@ -360,25 +334,14 @@ struct StreamingResponseDecoder {
                     guard expect(0x3A) else { return nil }
                     skipWhitespace()
                     if keyMatches(key, "content") {
-                        if sawContent { return nil }
-                        else {
-                            guard parseStringOrNull(into: &content) else { return nil }
-                            sawContent = true
-                        }
+                        guard !sawContent, parseStringOrNull(into: &content) else { return nil }
+                        sawContent = true
                     } else if keyMatches(key, "tool_calls") {
-                        if sawToolCalls { return nil }
-                        else {
-                            // `null` is the only supported value; anything else is
-                            // rejected by the caller through the JSONDecoder path.
-                            guard current == 0x6E, skipLiteral("null") else { return nil }
-                            sawToolCalls = true
-                        }
+                        guard !sawToolCalls, current == 0x6E, skipLiteral("null") else { return nil }
+                        sawToolCalls = true
                     } else if keyMatches(key, "function_call") {
-                        if sawFunctionCall { return nil }
-                        else {
-                            guard current == 0x6E, skipLiteral("null") else { return nil }
-                            sawFunctionCall = true
-                        }
+                        guard !sawFunctionCall, current == 0x6E, skipLiteral("null") else { return nil }
+                        sawFunctionCall = true
                     } else {
                         guard parseUnknownValue(depth: 0) else { return nil }
                     }
@@ -410,7 +373,6 @@ struct StreamingResponseDecoder {
                         index += 1
                         return Key(start: start, end: end)
                     }
-                    // Escaped keys fall back so JSONDecoder keeps deciding.
                     if byte == 0x5C || byte < 0x20 { return nil }
                     index += 1
                 }
@@ -433,10 +395,7 @@ struct StreamingResponseDecoder {
                     output = nil
                     return true
                 }
-                var value: String?
-                guard parseString(into: &value) else { return false }
-                output = value
-                return true
+                return parseString(into: &output)
             }
 
             mutating func parseString(into output: inout String?) -> Bool {

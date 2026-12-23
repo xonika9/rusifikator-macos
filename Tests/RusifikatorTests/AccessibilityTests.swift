@@ -43,11 +43,11 @@ final class AccessibilityTests: XCTestCase {
     func testSettingsURLFieldUsesStableLabelInsteadOfExampleURL() throws {
         let defaultsName = "rusifikator-accessibility-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        let credentials = AccessibilityCredentials()
+        let credentials = FixedKeyCredentialStore()
         let settings = SettingsViewModel(
             store: SettingsStore(defaults: defaults),
             credentials: credentials,
-            loginItem: LoginItemController(service: AccessibilityLoginItem())
+            loginItem: LoginItemController(service: UnavailableLoginItemService())
         )
         let title = "AccessibilitySettings-\(UUID().uuidString)"
         let (window, host) = makeTestWindow(
@@ -146,13 +146,13 @@ final class AccessibilityTests: XCTestCase {
         let title = "AccessibilityEditorError-\(UUID().uuidString)"
         let defaultsName = "rusifikator-accessibility-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        let credentials = AccessibilityCredentials()
-        let clipboard = AccessibilityClipboard()
-        let history = HistoryStore(persistence: AccessibilityHistory())
+        let credentials = FixedKeyCredentialStore()
+        let clipboard = RecordingClipboard()
+        let history = HistoryStore(persistence: EmptyHistoryPersistence())
         let settings = SettingsViewModel(
             store: SettingsStore(defaults: defaults),
             credentials: credentials,
-            loginItem: LoginItemController(service: AccessibilityLoginItem())
+            loginItem: LoginItemController(service: UnavailableLoginItemService())
         )
         let editor = EditorViewModel(
             apiClient: AccessibilityFailingAPI(),
@@ -222,16 +222,16 @@ final class AccessibilityTests: XCTestCase {
         let title = "AccessibilityEditorCopy-\(UUID().uuidString)"
         let defaultsName = "rusifikator-accessibility-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        let credentials = AccessibilityCredentials()
-        let clipboard = AccessibilityClipboard()
-        let history = HistoryStore(persistence: AccessibilityHistory())
+        let credentials = FixedKeyCredentialStore()
+        let clipboard = RecordingClipboard()
+        let history = HistoryStore(persistence: EmptyHistoryPersistence())
         let settings = SettingsViewModel(
             store: SettingsStore(defaults: defaults),
             credentials: credentials,
-            loginItem: LoginItemController(service: AccessibilityLoginItem())
+            loginItem: LoginItemController(service: UnavailableLoginItemService())
         )
         let editor = EditorViewModel(
-            apiClient: AccessibilitySuccessAPI(result: "Синтетический готовый результат"),
+            apiClient: ImmediateSuccessEditorAPI(result: "Синтетический готовый результат"),
             credentials: credentials,
             clipboard: clipboard,
             history: history
@@ -541,57 +541,9 @@ private final class AccessibilityFlag {
     var value = false
 }
 
-private struct AccessibilityCredentials: AsyncCredentialStoring {
-    func apiKey(for providerURL: URL) async throws -> String? { "synthetic" }
-    func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) async throws {}
-    func deleteAPIKey(operation: CredentialWriteOperation) async throws {}
-}
-
-private struct AccessibilityHistory: HistoryPersisting {
-    func load(maximumEntryCount: Int) async -> HistoryLoadResult { .loaded([]) }
-    func persist(_ entries: [HistoryEntry], generation: Int) async throws {}
-}
-
-@MainActor
-private final class AccessibilityClipboard: ClipboardService {
-    var values: [String] = []
-    func copy(_ text: String) -> Bool {
-        values.append(text)
-        return true
-    }
-}
-
-@MainActor
-private final class AccessibilityLoginItem: LoginItemServicing {
-    var status: LoginItemController.Status { .unavailable }
-    func register() throws {}
-    func unregister() throws {}
-    func openSystemSettings() {}
-}
-
 private struct AccessibilityFailingAPI: EditorAPIClient {
     func clean(_ request: EditorRequest) async throws -> String {
         throw AccessibilityProbeError.failed
-    }
-
-    func clean(
-        _ request: EditorRequest,
-        onPreview: @escaping @Sendable (String) -> Void
-    ) async throws -> String {
-        throw AccessibilityProbeError.failed
-    }
-}
-
-private struct AccessibilitySuccessAPI: EditorAPIClient {
-    let result: String
-
-    func clean(_ request: EditorRequest) async throws -> String { result }
-
-    func clean(
-        _ request: EditorRequest,
-        onPreview: @escaping @Sendable (String) -> Void
-    ) async throws -> String {
-        result
     }
 }
 

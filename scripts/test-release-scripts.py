@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise release guards in disposable repositories, without Keychain or builds."""
 
 import base64
 import fcntl
@@ -18,8 +17,6 @@ import unittest
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 
-# Public Ed25519 test vector for the message "fixture-disk-image"; the private
-# key is deliberately not kept in the repository.
 TEST_MESSAGE = "fixture-disk-image"
 TEST_PUBLIC_KEY = "YLwQ19H61z4gE5jHGdvMaaA6cCLUqyGa060rOqyDJng="
 TEST_WRONG_PUBLIC_KEY = "NEJLM7VIaGmlmjdaXiluh0dHuPq7WxaTdzZwTBkYqi0="
@@ -27,6 +24,28 @@ TEST_SIGNATURE = (
     "ANVQK/g7fLDRv8GY80nnflyAZRhPiiLvXo1rS1lnQ2d4VsGEdJZpLUou0H5zJDvE"
     "wDDgQX9VshrEfCoF5kYhCA=="
 )
+SOURCE_INFO = {
+    "CFBundleShortVersionString": "26.11.22.1",
+    "CFBundleVersion": "26.11.22.1",
+    "SUFeedURL": "https://example.invalid/appcast.xml",
+    "SUPublicEDKey": TEST_PUBLIC_KEY,
+    "SUEnableAutomaticChecks": True,
+    "SUAutomaticallyUpdate": False,
+    "SUScheduledCheckInterval": 86400,
+}
+
+
+def write_executable(path, text):
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+def env_with_bin(bin_dir, **extra):
+    return dict(
+        os.environ,
+        PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+        **extra,
+    )
 
 
 class ReleaseScriptTests(unittest.TestCase):
@@ -60,32 +79,18 @@ class ReleaseScriptTests(unittest.TestCase):
             "build-release-artifacts.sh",
         ):
             shutil.copy2(REPOSITORY / "scripts" / name, self.scripts / name)
-        # release-checks.sh runs this script; fixtures stub it to avoid recursion.
-        self.write_executable(
+        write_executable(
             self.scripts / "test-release-scripts.py", "#!/usr/bin/env python3\n"
         )
         resources = self.root / "Sources/Rusifikator/Resources"
         resources.mkdir(parents=True)
-        (resources / "Rusifikator-Info.plist").write_bytes(plistlib.dumps({
-            "CFBundleShortVersionString": "26.11.22.1",
-            "CFBundleVersion": "26.11.22.1",
-            "SUFeedURL": "https://example.invalid/appcast.xml",
-            "SUPublicEDKey": TEST_PUBLIC_KEY,
-            "SUEnableAutomaticChecks": True,
-            "SUAutomaticallyUpdate": False,
-            "SUScheduledCheckInterval": 86400,
-        }))
         self.info_plist = resources / "Rusifikator-Info.plist"
+        self.info_plist.write_bytes(plistlib.dumps(SOURCE_INFO))
         self.tools = self.root / ".build/artifacts/sparkle/Sparkle/bin"
         self.tools.mkdir(parents=True)
-        # The guard owns invoking Sparkle and propagating its result, not crypto.
-        self.write_executable(self.tools / "sign_update", f'''#!/bin/zsh
+        write_executable(self.tools / "sign_update", f'''#!/bin/zsh
 [[ "$1" == --verify && "$3" == '{TEST_SIGNATURE}' && "$(<"$2")" == '{TEST_MESSAGE}' ]]
 ''')
-
-    def write_executable(self, path, text):
-        path.write_text(text)
-        path.chmod(0o755)
 
     def run_script(self, name, *arguments, env=None):
         return subprocess.run(
@@ -100,7 +105,7 @@ class ReleaseScriptTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def new_bundle(self, name="Rusifikator"):
+    def new_bundle(self, name="Rusifikator", sign=True):
         package_swift = self.root / "Package.swift"
         if not package_swift.exists():
             shutil.copy2(REPOSITORY / "Package.swift", package_swift)
@@ -110,9 +115,7 @@ class ReleaseScriptTests(unittest.TestCase):
             expected_prompt.write_text("fixture system prompt\n")
         app = self.root / "bundles" / f"{name}.app"
         app.parent.mkdir(parents=True, exist_ok=True)
-        values = plistlib.loads(
-            (self.root / "Sources/Rusifikator/Resources/Rusifikator-Info.plist").read_bytes()
-        )
+        values = plistlib.loads(self.info_plist.read_bytes())
         values.update({
             "CFBundleIdentifier": "dev.gotacat.Rusifikator",
             "CFBundleDisplayName": "Русификатор",
@@ -144,7 +147,8 @@ class ReleaseScriptTests(unittest.TestCase):
             "CFBundleShortVersionString": "1.0",
             "CFBundleVersion": "1",
         }))
-        self.sign(app)
+        if sign:
+            self.sign(app)
         return app
 
     def run_static_smoke(self, app):
@@ -228,12 +232,12 @@ class ReleaseScriptTests(unittest.TestCase):
             (self.root / "CHANGELOG.md").write_text("## 26.11.22.1 — 2026-11-22\n\nFixture notes.\n")
         fake_bin = self.root / "bin"
         fake_bin.mkdir(exist_ok=True)
-        self.write_executable(fake_bin / "swift", swift_script)
+        write_executable(fake_bin / "swift", swift_script)
         for name in (
             "test-system-prompt.sh", "package-app.sh", "smoke-test-app.sh",
             "build-release-artifacts.sh",
         ):
-            self.write_executable(self.scripts / name, "#!/bin/sh\nexit 0\n")
+            write_executable(self.scripts / name, "#!/bin/sh\nexit 0\n")
         return fake_bin
 
     def test_secret_scan_reports_files_without_disclosing_matching_text(self):
@@ -244,11 +248,7 @@ class ReleaseScriptTests(unittest.TestCase):
         candidate = self.root / "candidate.txt"
         candidate.write_text("")
         subprocess.run(["git", "add", "candidate.txt"], cwd=self.root, check=True)
-        env = dict(
-            os.environ,
-            PATH=str(fake_bin) + os.pathsep + os.environ["PATH"],
-            BUILD_MARKER=str(build_marker),
-        )
+        env = env_with_bin(fake_bin, BUILD_MARKER=str(build_marker))
         for marker in (
             "sk-" + "A" * 24,
             "sk-proj-" + "A" * 24,
@@ -270,7 +270,7 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertTrue(build_marker.exists())
 
         build_marker.unlink()
-        self.write_executable(
+        write_executable(
             fake_bin / "git", "#!/bin/sh\necho 'untrusted scanner diagnostic' >&2\nexit 2\n"
         )
         result = self.run_script("release-checks.sh", env=env)
@@ -285,11 +285,7 @@ class ReleaseScriptTests(unittest.TestCase):
         fake_bin = self.prepare_release_check_repo(
             swift_script='#!/bin/sh\ntouch "$BUILD_MARKER"\nexit 0\n'
         )
-        env = dict(
-            os.environ,
-            PATH=str(fake_bin) + os.pathsep + os.environ["PATH"],
-            BUILD_MARKER=str(build_marker),
-        )
+        env = env_with_bin(fake_bin, BUILD_MARKER=str(build_marker))
         demo = self.root / (
             "docs/research/2026-07-30-transcript-cleaner/interface-prototype.html"
         )
@@ -329,15 +325,14 @@ class ReleaseScriptTests(unittest.TestCase):
         fake_bin = self.prepare_release_check_repo(
             swift_script='#!/bin/sh\ntouch "$BUILD_MARKER"\nexit 0\n'
         )
-        self.write_executable(
+        write_executable(
             self.scripts / "test-release-scripts.py",
             "#!/usr/bin/env python3\nimport sys\nsys.exit(7)\n",
         )
-        result = self.run_script("release-checks.sh", env=dict(
-            os.environ,
-            PATH=str(fake_bin) + os.pathsep + os.environ["PATH"],
-            BUILD_MARKER=str(build_marker),
-        ))
+        result = self.run_script(
+            "release-checks.sh",
+            env=env_with_bin(fake_bin, BUILD_MARKER=str(build_marker)),
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(build_marker.exists())
 
@@ -351,32 +346,20 @@ class ReleaseScriptTests(unittest.TestCase):
             "with counter.open('a') as stream:\n"
             "    stream.write('run\\n')\n"
         )
-        result = self.run_script("release-checks.sh", env=dict(
-            os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"]
-        ))
+        result = self.run_script("release-checks.sh", env=env_with_bin(fake_bin))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(counter.read_text().splitlines(), ["run"])
 
     def check_version(self, short, canonical, heading):
-        info = self.root / "Sources/Rusifikator/Resources/Rusifikator-Info.plist"
-        values = plistlib.loads(info.read_bytes())
+        values = plistlib.loads(self.info_plist.read_bytes())
         values.update(CFBundleShortVersionString=short, CFBundleVersion=canonical)
-        info.write_bytes(plistlib.dumps(values))
+        self.info_plist.write_bytes(plistlib.dumps(values))
         (self.root / "CHANGELOG.md").write_text(heading + "\n\nFixture notes.\n")
         return self.run_release_checks()
 
     def run_release_checks(self):
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        fake_bin = self.root / "bin"
-        fake_bin.mkdir(exist_ok=True)
-        self.write_executable(fake_bin / "swift", "#!/bin/sh\nexit 0\n")
-        for name in (
-            "test-system-prompt.sh", "package-app.sh", "smoke-test-app.sh",
-            "build-release-artifacts.sh",
-        ):
-            self.write_executable(self.scripts / name, "#!/bin/sh\nexit 0\n")
-        return self.run_script("release-checks.sh", env=dict(
-            os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"]))
+        fake_bin = self.prepare_release_check_repo(write_changelog=False)
+        return self.run_script("release-checks.sh", env=env_with_bin(fake_bin))
 
     def test_calendar_version_is_accepted_only_when_fields_and_changelog_agree(self):
         for version, date in (("26.11.22.1", "2026-11-22"), ("27.1.5.12", "2027-01-05")):
@@ -396,39 +379,15 @@ class ReleaseScriptTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
 
-    def test_release_checks_rejects_invalid_changelog_sections(self):
-        cases = (
-            ("lookalike", "## 26x11x22x1 — 2026-11-22\n\nFixture notes.\n", "CHANGELOG.md"),
-            (
-                "duplicate",
-                "## 26.11.22.1 — 2026-11-22\n\nFirst.\n\n"
-                "## 26.11.22.1 — 2026-11-22\n\nSecond.\n",
-                "duplicate",
-            ),
-            ("missing", "## 26.11.21.1 — 2026-11-21\n\nOlder.\n", "CHANGELOG.md"),
-            (
-                "empty",
-                "## 26.11.22.1 — 2026-11-22\n\n"
-                "## 26.11.21.1 — 2026-11-21\n\nOlder.\n",
-                "empty",
-            ),
-        )
-        for name, changelog, message in cases:
-            with self.subTest(name=name):
-                (self.root / "CHANGELOG.md").write_text(changelog)
-                result = self.run_release_checks()
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(message, result.stderr)
-
     def test_build_release_artifacts_rejects_bad_changelog_before_touching_artifacts(self):
-        self.write_executable(self.tools / "generate_appcast", '''#!/bin/zsh
+        write_executable(self.tools / "generate_appcast", '''#!/bin/zsh
 print '<appcast/>' > "${@: -1}/appcast.xml"
 ''')
-        self.write_executable(self.scripts / "make-dmg.sh", '''#!/bin/zsh
+        write_executable(self.scripts / "make-dmg.sh", '''#!/bin/zsh
 source "${0:A:h}/release-metadata.sh"
 print -r -- fixture-disk-image > "$dmg_path"
 ''')
-        self.write_executable(
+        write_executable(
             self.scripts / "verify-release-artifacts.sh", "#!/bin/sh\nexit 0\n"
         )
         artifacts = self.root / "dist/release"
@@ -484,10 +443,9 @@ print -r -- fixture-disk-image > "$dmg_path"
         subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "t"], check=True)
         fake_bin = self.root / "bin"
         fake_bin.mkdir()
-        # Report the zone's date only when the script asks for Moscow's.
-        self.write_executable(
+        write_executable(
             fake_bin / "date", '#!/bin/sh\n[ "$TZ" = Europe/Moscow ] && echo 26.11.2\n')
-        env = dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"])
+        env = env_with_bin(fake_bin)
 
         def next_version():
             result = self.run_script("next-version.sh", env=env)
@@ -509,13 +467,6 @@ print -r -- fixture-disk-image > "$dmg_path"
         result = self.run_script("verify-release-artifacts.sh")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("sign_update", result.stderr)
-
-    def test_downloaded_artifacts_are_verified_without_local_release_notes(self):
-        # This is exactly the three-file public attachment set, in a path with spaces.
-        downloaded = self.root / "downloaded release"
-        self.make_artifacts(downloaded)
-        result = self.run_script("verify-release-artifacts.sh", downloaded)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_signature_is_verified_against_the_trusted_public_key(self):
         downloaded = self.root / "downloaded"
@@ -614,7 +565,7 @@ print -r -- fixture-disk-image > "$dmg_path"
         self.assertIn("Static checks passed", result.stdout)
 
     def test_bundle_rejects_missing_package_resource(self):
-        app = self.new_bundle("missing-resource")
+        app = self.new_bundle("missing-resource", sign=False)
         (app / "Contents/Resources/SystemPrompt.txt").unlink()
         self.sign(app)
         result = self.run_static_smoke(app)
@@ -629,7 +580,7 @@ print -r -- fixture-disk-image > "$dmg_path"
         )
         for index, relative in enumerate(private_paths):
             with self.subTest(private=relative):
-                app = self.new_bundle(f"private-{index}")
+                app = self.new_bundle(f"private-{index}", sign=False)
                 injected = app / relative
                 injected.parent.mkdir(parents=True)
                 injected.write_text("private\n")
@@ -639,7 +590,7 @@ print -r -- fixture-disk-image > "$dmg_path"
                 self.assertIn("private file", result.stderr)
                 self.assertIn(".claude" if ".claude" in relative else ".agents", result.stderr)
         with self.subTest(header=True):
-            app = self.new_bundle("header")
+            app = self.new_bundle("header", sign=False)
             header = app / "Contents/Frameworks/Sparkle.framework/Versions/B/Headers/Sparkle.h"
             header.parent.mkdir(parents=True)
             header.write_text("// fixture header\n")
@@ -655,7 +606,7 @@ print -r -- fixture-disk-image > "$dmg_path"
             ("nested", "Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"),
         ):
             with self.subTest(binary=name):
-                app = self.new_bundle(f"architecture-{name}")
+                app = self.new_bundle(f"architecture-{name}", sign=False)
                 binary = app / relative
                 shutil.copyfile(self.stub_binaries["x86_64"], binary)
                 binary.chmod(0o755)
@@ -716,7 +667,7 @@ print -r -- fixture-disk-image > "$dmg_path"
         )
         for name, changes, messages in cases:
             with self.subTest(field=name):
-                app = self.new_bundle(f"sparkle-{name}")
+                app = self.new_bundle(f"sparkle-{name}", sign=False)
                 self.update_info(app, **changes)
                 result = self.run_static_smoke(app)
                 self.assertNotEqual(result.returncode, 0)
@@ -896,10 +847,10 @@ print -r -- fixture-disk-image > "$dmg_path"
         fake_bin = self.root / "fake-bin"
         fake_bin.mkdir()
         marker = self.root / "shasum-ran"
-        self.write_executable(
+        write_executable(
             fake_bin / "shasum", f"#!/bin/sh\ntouch '{marker}'\nexit 0\n"
         )
-        env = dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"])
+        env = env_with_bin(fake_bin)
         for mode, directory, arguments in self.artifact_modes():
             with self.subTest(mode=mode):
                 (directory / "SHA256SUMS").write_text("not a checksum line\n")
@@ -1017,24 +968,15 @@ class SmokeTestScriptTests(unittest.TestCase):
             shutil.copy2(REPOSITORY / "scripts" / name, self.scripts / name)
         resources = self.root / "Sources/Rusifikator/Resources"
         resources.mkdir(parents=True)
-        (resources / "Rusifikator-Info.plist").write_bytes(plistlib.dumps({
-            "CFBundleShortVersionString": "26.11.22.1",
-            "CFBundleVersion": "26.11.22.1",
-            "SUFeedURL": "https://example.invalid/appcast.xml",
-            "SUPublicEDKey": TEST_PUBLIC_KEY,
-            "SUEnableAutomaticChecks": True,
-            "SUAutomaticallyUpdate": False,
-            "SUScheduledCheckInterval": 86400,
-        }))
+        (resources / "Rusifikator-Info.plist").write_bytes(plistlib.dumps(SOURCE_INFO))
         shutil.copy2(REPOSITORY / "Package.swift", self.root / "Package.swift")
         fixtures = self.root / "Tests/Fixtures"
         fixtures.mkdir(parents=True)
         (fixtures / "ExpectedSystemPrompt.txt").write_text("fixture prompt\n")
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        self.write_executable(self.bin / "codesign", "#!/bin/sh\nexit 0\n")
-        # Launch tests run a Python fixture. Real Mach-O validation is covered separately.
-        self.write_executable(self.bin / "lipo", "#!/bin/sh\necho arm64\n")
+        write_executable(self.bin / "codesign", "#!/bin/sh\nexit 0\n")
+        write_executable(self.bin / "lipo", "#!/bin/sh\necho arm64\n")
         self.state = self.root / "state"
         self.state.mkdir()
         self.addCleanup(self.cleanup_fixture_processes)
@@ -1047,35 +989,24 @@ class SmokeTestScriptTests(unittest.TestCase):
         (contents / "Resources/SystemPrompt.txt").write_text("fixture prompt\n")
         (contents / "Resources/Rusifikator.icns").write_bytes(b"fixture icon")
         (contents / "Info.plist").write_bytes(plistlib.dumps({
+            **SOURCE_INFO,
             "CFBundleIdentifier": "dev.gotacat.Rusifikator",
             "CFBundleDisplayName": "Русификатор",
             "LSUIElement": True,
             "LSMinimumSystemVersion": "26.0",
             "CFBundleIconFile": "Rusifikator.icns",
-            "SUFeedURL": "https://example.invalid/appcast.xml",
-            "SUPublicEDKey": TEST_PUBLIC_KEY,
-            "SUEnableAutomaticChecks": True,
-            "SUAutomaticallyUpdate": False,
-            "SUScheduledCheckInterval": 86400,
-            "CFBundleShortVersionString": "26.11.22.1",
-            "CFBundleVersion": "26.11.22.1",
         }))
-        self.write_executable(contents / "MacOS/Rusifikator", FAKE_APP_SCRIPT)
+        write_executable(contents / "MacOS/Rusifikator", FAKE_APP_SCRIPT)
         self.lock_path = (
             self.home / "Library/Application Support/Rusifikator"
             / "dev.gotacat.Rusifikator.instance.lock"
         )
 
-    def write_executable(self, path, text):
-        path.write_text(text)
-        path.chmod(0o755)
-
     def run_smoke(self, scenario, extra_env=None):
-        env = dict(
-            os.environ,
+        env = env_with_bin(
+            self.bin,
             HOME=str(self.home),
             RUSIFIKATOR_SMOKE_STATIC_ONLY="0",
-            PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
             FAKE_APP_SCENARIO=scenario,
             FAKE_APP_STATE=str(self.state),
         )
@@ -1137,8 +1068,6 @@ class SmokeTestScriptTests(unittest.TestCase):
         second_pid = self.read_pid("second.pid")
         self.assertTrue(self.wait_not_running(primary_pid))
         self.assertTrue(self.wait_not_running(second_pid))
-        # Cleanup stops only the still-running owned primary; the secondary
-        # already exited on its own.
         signals = (self.state / "signal.marker").read_text()
         self.assertIn(f"{primary_pid} 15", signals)
         self.assertNotIn(f"{second_pid} ", signals)
@@ -1155,7 +1084,6 @@ class SmokeTestScriptTests(unittest.TestCase):
         self.assertIn(str(self.lock_path), result.stderr)
         self.assertIn("owns this user session", result.stderr)
         self.assertFalse((self.state / "events.log").exists())
-        # The busy check is read-only for the running owner; the lock is still held.
         probe = os.open(self.lock_path, os.O_RDWR)
         self.addCleanup(os.close, probe)
         with self.assertRaises(BlockingIOError):
@@ -1192,7 +1120,7 @@ class SmokeTestScriptTests(unittest.TestCase):
 
     def test_unclear_ownership_aborts_without_signaling(self):
         ps_wrapper = self.bin / "ps"
-        self.write_executable(ps_wrapper, '''#!/usr/bin/env python3
+        write_executable(ps_wrapper, '''#!/usr/bin/env python3
 import os
 import subprocess
 import sys

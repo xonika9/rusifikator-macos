@@ -135,14 +135,10 @@ struct KeychainCredentialStore: CredentialStore {
             )
             try upsert(Data(origin.utf8), account: originAccount)
         } catch let saveError {
-            do {
-                try restore(
-                    apiKey: previousAPIKey,
-                    origin: previousOrigin
-                )
-            } catch let restoreError {
-                throw restoreError
-            }
+            try restore(
+                apiKey: previousAPIKey,
+                origin: previousOrigin
+            )
             throw saveError
         }
     }
@@ -176,22 +172,7 @@ struct KeychainCredentialStore: CredentialStore {
     }
 
     func deleteAPIKey() throws {
-        var firstError: Error?
-        do {
-            try deleteValue(account: apiKeyAccount)
-        } catch {
-            firstError = error
-        }
-        do {
-            try deleteValue(account: originAccount)
-        } catch {
-            if firstError == nil {
-                firstError = error
-            }
-        }
-        if let firstError {
-            throw firstError
-        }
+        try restore(apiKey: nil, origin: nil)
     }
 
     private func canonicalOrigin(for url: URL) throws -> String {

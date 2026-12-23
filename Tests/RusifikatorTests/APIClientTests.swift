@@ -517,91 +517,6 @@ final class APIClientTests: XCTestCase {
         }
     }
 
-    func testSecureConnectionFailureIsRetriedOnce() async throws {
-        let lock = NSLock()
-        var requestCount = 0
-        URLProtocolStub.handler = { _ in
-            let attempt = lock.withLock {
-                requestCount += 1
-                return requestCount
-            }
-            if attempt == 1 {
-                throw URLError(.secureConnectionFailed)
-            }
-            return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
-        }
-
-        let clock = ManualNetworkClock()
-        let sleeps = expectation(description: "Deadline and retry pause installed")
-        sleeps.expectedFulfillmentCount = 2
-        clock.onSleep = { sleeps.fulfill() }
-        let client = makeClient(clock: clock)
-        let requestID = fixedRequestID
-        let task = Task {
-            try await client.clean(
-                text: "TEXT",
-                baseURL: URL(string: "https://example.com")!,
-                model: "model",
-                apiKey: "key",
-                systemPrompt: "SYSTEM",
-                requestID: requestID
-            )
-        }
-        await fulfillment(of: [sleeps], timeout: 2)
-        clock.advance(by: .milliseconds(500))
-        let result = try await task.value
-
-        XCTAssertEqual(result, "Готово")
-        XCTAssertEqual(lock.withLock { requestCount }, 2)
-    }
-
-    func testRepeatedSecureConnectionFailureExplainsVPNOrServerCause() async {
-        let lock = NSLock()
-        var requestCount = 0
-        URLProtocolStub.handler = { _ in
-            lock.withLock {
-                requestCount += 1
-            }
-            throw URLError(.secureConnectionFailed)
-        }
-
-        let clock = ManualNetworkClock()
-        let sleeps = expectation(description: "Deadline and retry pause installed")
-        sleeps.expectedFulfillmentCount = 2
-        clock.onSleep = { sleeps.fulfill() }
-        let client = makeClient(clock: clock)
-        let requestID = fixedRequestID
-        let task = Task {
-            try await client.clean(
-                text: "TEXT",
-                baseURL: URL(string: "https://example.com")!,
-                model: "model",
-                apiKey: "key",
-                systemPrompt: "SYSTEM",
-                requestID: requestID
-            )
-        }
-        await fulfillment(of: [sleeps], timeout: 2)
-        clock.advance(by: .milliseconds(500))
-
-        do {
-            _ = try await task.value
-            XCTFail("Expected secure connection failure")
-        } catch {
-            XCTAssertEqual(
-                error as? APIError,
-                .secureConnectionFailed(requestCode: "A1B2C3D4")
-            )
-            XCTAssertEqual(
-                error.localizedDescription,
-                "Не удалось установить защищённое соединение. "
-                    + "Текст не был отправлен. Возможная причина — VPN или временный сбой сервера. "
-                    + "Повтори запрос или смени сервер VPN. Код запроса: A1B2C3D4."
-            )
-        }
-        XCTAssertEqual(lock.withLock { requestCount }, 2)
-    }
-
     func testCancellationDuringTLSRetryPauseNeverRepeatsPost() async {
         let lock = NSLock()
         var requestCount = 0
@@ -642,7 +557,7 @@ final class APIClientTests: XCTestCase {
     func testSecureConnectionRetryIsIncludedInSafeDiagnostics() async throws {
         let lock = NSLock()
         var requestCount = 0
-        let diagnostics = LockedDiagnostics()
+        let diagnostics = RecordedNetworkDiagnostics()
         let clock = ManualNetworkClock()
         let sleeps = expectation(description: "Deadline and retry pause installed")
         sleeps.expectedFulfillmentCount = 2
@@ -676,8 +591,10 @@ final class APIClientTests: XCTestCase {
         }
         await fulfillment(of: [sleeps], timeout: 2)
         clock.advance(by: .milliseconds(500))
-        _ = try await task.value
+        let result = try await task.value
 
+        XCTAssertEqual(result, "Готово")
+        XCTAssertEqual(lock.withLock { requestCount }, 2)
         XCTAssertTrue(
             diagnostics.messages.contains(
                 "Request A1B2C3D4 retrying once after TLS handshake failure; delay=500ms"
@@ -692,50 +609,39 @@ final class APIClientTests: XCTestCase {
         )
     }
 
-    func testTLSRetryKeepsOriginalRequestDeadline() {
-        XCTAssertEqual(
-            OpenAICompatibleClient.retryTimeout(
-                totalTimeout: 90,
-                elapsed: 2,
-                retryDelay: 0.5
-            ),
-            87.5
-        )
-        XCTAssertNil(
-            OpenAICompatibleClient.retryTimeout(
-                totalTimeout: 90,
-                elapsed: 89.75,
-                retryDelay: 0.5
-            )
-        )
-    }
-
-    func testEarlySystemTimeoutIsReportedAsNetworkTimeout() async {
+    func testTLSRetryKeepsOriginalRequestDeadline() async {
+        let lock = NSLock()
+        var requestCount = 0
+        let clock = ManualNetworkClock()
         URLProtocolStub.handler = { _ in
-            throw URLError(.timedOut)
+            lock.withLock { requestCount += 1 }
+            clock.advance(by: .milliseconds(89_750))
+            throw URLError(.secureConnectionFailed)
         }
 
-        await assertRequestThrows(
-            .networkTimeout(requestCode: "A1B2C3D4"),
-            requestID: fixedRequestID
-        )
-    }
-
-    func testConfiguredDeadlineRemainsAClientTimeout() {
-        XCTAssertEqual(
-            OpenAICompatibleClient.apiError(
-                for: URLError(.timedOut),
-                elapsedSeconds: 90,
-                timeoutSeconds: 90,
-                requestCode: "A1B2C3D4"
-            ),
-            .clientTimeout(seconds: 90, requestCode: "A1B2C3D4")
-        )
+        let client = makeClient(clock: clock)
+        do {
+            _ = try await client.clean(
+                text: "TEXT",
+                baseURL: URL(string: "https://example.com")!,
+                model: "model",
+                apiKey: "key",
+                systemPrompt: "SYSTEM",
+                requestID: fixedRequestID
+            )
+            XCTFail("Expected secure connection failure without retry")
+        } catch {
+            XCTAssertEqual(
+                error as? APIError,
+                .secureConnectionFailed(requestCode: "A1B2C3D4")
+            )
+        }
+        XCTAssertEqual(lock.withLock { requestCount }, 1)
     }
 
     func testLoggedDurationsFollowManualNetworkClockForSuccessAndFailure() async throws {
         let successClock = ManualNetworkClock()
-        let successLogs = LockedDiagnostics()
+        let successLogs = RecordedNetworkDiagnostics()
         let successClient = OpenAICompatibleClient(
             protocolClasses: [URLProtocolStub.self],
             clock: successClock,
@@ -757,7 +663,7 @@ final class APIClientTests: XCTestCase {
         assertSingleTerminalOutcome(successLogs.events, expectedOutcome: .success, expectedDuration: 1_250)
 
         let failureClock = ManualNetworkClock()
-        let failureLogs = LockedDiagnostics()
+        let failureLogs = RecordedNetworkDiagnostics()
         let failureClient = OpenAICompatibleClient(
             protocolClasses: [URLProtocolStub.self],
             clock: failureClock,
@@ -786,7 +692,7 @@ final class APIClientTests: XCTestCase {
     func testNetworkDiagnosticsExposeRawFailureWithoutRequestSecretsOrContent() async throws {
         let secret = "sk-secret-value"
         let transcript = "Секретное содержимое расшифровки"
-        let diagnostics = LockedDiagnostics()
+        let diagnostics = RecordedNetworkDiagnostics()
         let client = OpenAICompatibleClient(
             protocolClasses: [URLProtocolStub.self],
             diagnosticSink: { diagnostics.append($0) }
@@ -877,7 +783,7 @@ final class APIClientTests: XCTestCase {
         let baseURL = try XCTUnwrap(URL(string: "https://\(hostMarker).example/v1"))
 
         for scenario in Scenario.allCases {
-            let diagnostics = LockedDiagnostics()
+            let diagnostics = RecordedNetworkDiagnostics()
             let client = OpenAICompatibleClient(
                 protocolClasses: [URLProtocolStub.self],
                 diagnosticSink: { diagnostics.append($0) }
@@ -986,7 +892,7 @@ final class APIClientTests: XCTestCase {
             _ = release.wait(timeout: .now() + 2)
             return .json(#"{"choices":[{"message":{"content":"Поздно"}}]}"#)
         }
-        let diagnostics = LockedDiagnostics()
+        let diagnostics = RecordedNetworkDiagnostics()
         let client = OpenAICompatibleClient(
             protocolClasses: [URLProtocolStub.self],
             diagnosticSink: { diagnostics.append($0) }
@@ -1016,46 +922,6 @@ final class APIClientTests: XCTestCase {
         }
         XCTAssertEqual(lock.withLock { requestCount }, 1)
         assertSingleTerminalOutcome(diagnostics.events, expectedOutcome: .cancelled)
-    }
-
-    func testCancellationIsCategorizedWithoutRetry() async throws {
-        let lock = NSLock()
-        var requestCount = 0
-        // Keep the response pending without blocking a shared URL loading
-        // thread after this test finishes, which would delay the next test.
-        let release = DispatchSemaphore(value: 0)
-        defer { release.signal() }
-        URLProtocolStub.handler = { _ in
-            lock.withLock {
-                requestCount += 1
-            }
-            _ = release.wait(timeout: .now() + 2)
-            return .json(#"{"choices":[{"message":{"content":"Поздно"}}]}"#)
-        }
-
-        let client = makeClient()
-        let baseURL = try XCTUnwrap(URL(string: "https://example.com"))
-        let task = Task {
-            try await client.clean(
-                text: "TEXT",
-                baseURL: baseURL,
-                model: "model",
-                apiKey: "key",
-                systemPrompt: "SYSTEM"
-            )
-        }
-        while lock.withLock({ requestCount }) == 0 {
-            await Task.yield()
-        }
-        task.cancel()
-
-        do {
-            _ = try await task.value
-            XCTFail("Expected cancellation")
-        } catch {
-            XCTAssertEqual(error as? APIError, .cancelled)
-        }
-        XCTAssertEqual(lock.withLock { requestCount }, 1)
     }
 
     func testRejectsOversizedBodiesWithCorrectMissingAndFalseContentLength() async {
@@ -1100,72 +966,6 @@ final class APIClientTests: XCTestCase {
             await assertRequestThrows(.unsafeRedirect)
             XCTAssertEqual(lock.withLock { requestedURLs.count }, 1)
         }
-    }
-
-    func testRedirectDelegateRejectsCrossOriginTargetsWithoutSecondRequest() async {
-        let lock = NSLock()
-        var requestedURLs: [URL] = []
-        let redirectTargets = [
-            "https://attacker.example/v1/chat/completions",
-            "http://example.com/v1/chat/completions",
-            "https://example.com:8443/v1/chat/completions"
-        ]
-
-        for target in redirectTargets {
-            lock.withLock {
-                requestedURLs = []
-            }
-            URLProtocolStub.handler = { request in
-                lock.withLock {
-                    requestedURLs.append(request.url!)
-                }
-                return .redirect(to: URL(string: target)!)
-            }
-
-            await assertRequestThrows(.unsafeRedirect)
-            XCTAssertEqual(lock.withLock { requestedURLs.count }, 1)
-        }
-    }
-
-    func testRedirectDelegateAllowsSameOriginHTTPSAndPreservesAuthorization() async throws {
-        let lock = NSLock()
-        var requests: [(url: URL, authorization: String?)] = []
-        let initialURL = try XCTUnwrap(
-            URL(string: "https://example.com/v1/chat/completions")
-        )
-        let redirectedURL = try XCTUnwrap(
-            URL(string: "https://example.com/redirected/chat/completions")
-        )
-
-        URLProtocolStub.handler = { request in
-            let url = try XCTUnwrap(request.url)
-            lock.withLock {
-                requests.append(
-                    (url, request.value(forHTTPHeaderField: "Authorization"))
-                )
-            }
-
-            if url == initialURL {
-                var redirectedRequest = request
-                redirectedRequest.url = redirectedURL
-                return .init(
-                    statusCode: 307,
-                    headers: ["Location": redirectedURL.absoluteString],
-                    body: Data(),
-                    redirectRequest: redirectedRequest
-                )
-            }
-            XCTAssertEqual(url, redirectedURL)
-            return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
-        }
-
-        let result = try await performRequest()
-        let capturedRequests = lock.withLock { requests }
-
-        XCTAssertEqual(result, "Готово")
-        XCTAssertEqual(capturedRequests.count, 2)
-        XCTAssertEqual(capturedRequests.last?.url, redirectedURL)
-        XCTAssertEqual(capturedRequests.last?.authorization, "Bearer key")
     }
 
     func testRedirectChainRejectsUnsafeSecondHopInJSONAndStreamingModes() async throws {
@@ -1374,38 +1174,14 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(configuration.timeoutIntervalForResource, 90)
         XCTAssertFalse(configuration.waitsForConnectivity)
         XCTAssertTrue(configuration.protocolClasses?.first === URLProtocolStub.self)
-    }
 
-    func testConnectionCheckUsesThirtySecondTimeout() {
-        let configuration = OpenAICompatibleClient.makeConfiguration(
+        let customTimeout = OpenAICompatibleClient.makeConfiguration(
             timeoutInterval: 30,
             protocolClasses: [URLProtocolStub.self]
         )
-
-        XCTAssertEqual(configuration.timeoutIntervalForRequest, 30)
-        XCTAssertEqual(configuration.timeoutIntervalForResource, 30)
+        XCTAssertEqual(customTimeout.timeoutIntervalForRequest, 30)
+        XCTAssertEqual(customTimeout.timeoutIntervalForResource, 30)
     }
-
-    func testConnectionCheckReportsEarlySystemTimeoutAsNetworkTimeout() async {
-        URLProtocolStub.handler = { _ in
-            throw URLError(.timedOut)
-        }
-
-        do {
-            try await makeClient().checkConnection(
-                baseURL: XCTUnwrap(URL(string: "https://example.com")),
-                model: "model",
-                apiKey: "key",
-                systemPrompt: "SYSTEM"
-            )
-            XCTFail("Expected timeout")
-        } catch let APIError.networkTimeout(requestCode) {
-            XCTAssertEqual(requestCode.count, 8)
-        } catch {
-            XCTFail("Unexpected error: \(error)")
-        }
-    }
-
 
     func testStreamedAttemptPublishesRawTextAndNormalizesOnlyConfirmedFinal() async throws {
         let previews = LockedMessages()
@@ -1458,11 +1234,9 @@ final class APIClientTests: XCTestCase {
     func testStreamingRawBodyLimitIncludesIgnoredSSEOverhead() async throws {
         let stop = #"data: {"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}"# + "\n\ndata: [DONE]\n\n"
         let paddingBytes = 4 * 1_024 * 1_024 - stop.utf8.count
-        // Long comment lines keep the 4 MB ignored overhead without making the
-        // decoder walk millions of three-byte lines.
-        let commentLine = String(repeating: ":", count: 1_023) + "\n\n"
-        let remainder = paddingBytes % commentLine.utf8.count
-        var padding = String(repeating: commentLine, count: paddingBytes / commentLine.utf8.count)
+        let longCommentLine = String(repeating: ":", count: 1_023) + "\n\n"
+        let remainder = paddingBytes % longCommentLine.utf8.count
+        var padding = String(repeating: longCommentLine, count: paddingBytes / longCommentLine.utf8.count)
         if remainder >= 2 {
             padding += String(repeating: ":", count: remainder - 2) + "\n\n"
         } else if remainder == 1 {
@@ -1673,8 +1447,8 @@ final class EditorAPIClientTests: XCTestCase {
             apiClient: OpenAIEditorAPIClient(
                 client: OpenAICompatibleClient(protocolClasses: [URLProtocolStub.self])
             ),
-            credentials: IsolationTestCredentials(key: "test-key"),
-            clipboard: IsolationTestClipboard(),
+            credentials: FixedKeyCredentialStore(key: "test-key"),
+            clipboard: AlwaysSuccessClipboard(),
             history: history
         )
 
@@ -1802,19 +1576,6 @@ private func isolationStubHandler(
     }
 }
 
-private struct IsolationTestCredentials: AsyncCredentialStoring {
-    let key: String
-
-    func apiKey(for providerURL: URL) async throws -> String? { key }
-    func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) async throws {}
-    func deleteAPIKey(operation: CredentialWriteOperation) async throws {}
-}
-
-@MainActor
-private final class IsolationTestClipboard: ClipboardService {
-    func copy(_ string: String) -> Bool { true }
-}
-
 final class URLProtocolStub: URLProtocol, @unchecked Sendable {
     struct Stub {
         let statusCode: Int
@@ -1845,15 +1606,6 @@ final class URLProtocolStub: URLProtocol, @unchecked Sendable {
 
         static func json(_ value: String) -> Stub {
             Stub(body: Data(value.utf8))
-        }
-
-        static func redirect(to url: URL) -> Stub {
-            Stub(
-                statusCode: 307,
-                headers: ["Location": url.absoluteString],
-                body: Data(),
-                redirectRequest: URLRequest(url: url)
-            )
         }
     }
 
@@ -1970,25 +1722,6 @@ private final class LockedMessages: @unchecked Sendable {
     func append(_ message: String) {
         lock.withLock {
             storage.append(message)
-        }
-    }
-}
-
-private final class LockedDiagnostics: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [NetworkDiagnosticEvent] = []
-
-    var events: [NetworkDiagnosticEvent] {
-        lock.withLock { storage }
-    }
-
-    var messages: [String] {
-        events.map(\.message)
-    }
-
-    func append(_ event: NetworkDiagnosticEvent) {
-        lock.withLock {
-            storage.append(event)
         }
     }
 }

@@ -1,18 +1,6 @@
 import Foundation
 import OSLog
 
-protocol NetworkClock: Sendable {
-    var now: ContinuousClock.Instant { get }
-    func sleep(until deadline: ContinuousClock.Instant) async throws
-}
-
-struct ContinuousNetworkClock: NetworkClock {
-    var now: ContinuousClock.Instant { ContinuousClock.now }
-    func sleep(until deadline: ContinuousClock.Instant) async throws {
-        try await ContinuousClock().sleep(until: deadline)
-    }
-}
-
 struct OpenAICompatibleClient: Sendable {
     static let maximumResponseBytes = 4 * 1_024 * 1_024
     static let processingTimeout: TimeInterval = 90
@@ -125,28 +113,10 @@ struct OpenAICompatibleClient: Sendable {
                     partialPreviewEnabled: partialPreviewEnabled,
                     onPreview: onPreview
                 )
-            } catch let error as APIError {
-                throw error
             } catch is CancellationError {
                 throw APIError.cancelled
-            } catch let error as URLError {
-                if error.code == .cancelled {
-                    throw APIError.cancelled
-                }
-                if error.code == .timedOut {
-                    throw Self.apiError(
-                        for: error,
-                        elapsedSeconds: Self.elapsedSeconds(from: startedAt, to: clock.now),
-                        timeoutSeconds: Int(timeoutInterval),
-                        requestCode: requestCode
-                    )
-                }
-                if error.code == .secureConnectionFailed {
-                    throw APIError.secureConnectionFailed(requestCode: requestCode)
-                }
-                throw APIError.transport(requestCode: requestCode)
-            } catch {
-                throw APIError.transport(requestCode: requestCode)
+            } catch let error as URLError where error.code == .secureConnectionFailed {
+                throw APIError.secureConnectionFailed(requestCode: requestCode)
             }
 
             let content: String
@@ -246,20 +216,17 @@ struct OpenAICompatibleClient: Sendable {
                         onPreview: onPreview
                     )
                     do {
-                        return try await transfer.load(request, lease: lease)
+                        return try await transfer.load(lease: lease)
                     } catch let error as URLError where error.code == .secureConnectionFailed {
-                        // A retry is safe only when no request bytes, response
-                        // headers, redirects, or body data were observed.
                         guard !transfer.hadTransportProgress else {
                             throw APIError.transport(requestCode: requestCode)
                         }
                         guard canRetrySecureConnectionFailure else {
                             throw error
                         }
-                        let remainingSeconds = Self.elapsedSeconds(from: clock.now, to: deadline)
                         guard Self.retryTimeout(
-                            totalTimeout: remainingSeconds,
-                            elapsed: 0,
+                            totalTimeout: timeoutInterval,
+                            elapsed: Self.elapsedSeconds(from: startedAt, to: clock.now),
                             retryDelay: Self.secureConnectionRetryDelay
                         ) != nil else {
                             throw error
@@ -518,7 +485,6 @@ private final class StreamingRequest: NSObject, @unchecked Sendable {
     }
 
     func load(
-        _ request: URLRequest,
         lease: NetworkSessionOwner.Lease
     ) async throws -> ResponseBody {
         return try await withTaskCancellationHandler {
@@ -526,7 +492,7 @@ private final class StreamingRequest: NSObject, @unchecked Sendable {
                 do {
                     let task = try lock.withLock { () throws -> URLSessionDataTask? in
                         guard !cancellationRequested else { return nil }
-                        let task = try lease.dataTask(with: request, delegate: self)
+                        let task = try lease.dataTask(with: originalRequest, delegate: self)
                         self.continuation = continuation
                         self.lease = lease
                         self.task = task
@@ -746,12 +712,10 @@ extension StreamingRequest: URLSessionTaskDelegate {
         task: URLSessionTask,
         didCompleteWithError error: (any Error)?
     ) {
-        lock.withLock {
+        let lease = lock.withLock { () -> NetworkSessionOwner.Lease? in
             // Task counters are a final guard if delegate callbacks race completion.
             if task.countOfBytesSent > 0 { sentRequestBytes = true }
             if task.countOfBytesReceived > 0 { receivedResponseHeaders = true }
-        }
-        let lease = lock.withLock { () -> NetworkSessionOwner.Lease? in
             let lease = self.lease
             self.lease = nil
             return lease
@@ -775,7 +739,9 @@ extension StreamingRequest: URLSessionTaskDelegate {
         if let urlError = error as? URLError {
             if urlError.code == .cancelled {
                 finish(.failure(APIError.cancelled))
-            } else if urlError.code == .timedOut {
+            } else if urlError.code == .secureConnectionFailed {
+                finish(.failure(urlError))
+            } else {
                 finish(
                     .failure(
                         OpenAICompatibleClient.apiError(
@@ -789,10 +755,6 @@ extension StreamingRequest: URLSessionTaskDelegate {
                         )
                     )
                 )
-            } else if urlError.code == .secureConnectionFailed {
-                finish(.failure(urlError))
-            } else {
-                finish(.failure(APIError.transport(requestCode: requestCode)))
             }
             return
         }

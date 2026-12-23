@@ -1,9 +1,34 @@
 import SwiftUI
 
-/// Верхняя панель экрана: заголовок по центру, действия по краям.
-///
-/// Единственный источник высоты шапки — все экраны поповера собирают её
-/// отсюда, поэтому при переходах панель не меняет размер.
+struct HairlineDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(AppTheme.text.opacity(0.08))
+            .frame(height: 1)
+    }
+}
+
+struct HeaderIconButton: View {
+    let systemImage: String
+    let size: CGFloat
+    var weight: Font.Weight = .regular
+    let help: String
+    let accessibilityLabel: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: size, weight: weight))
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(QuietIconButtonStyle())
+        .help(help)
+        .accessibilityLabel(accessibilityLabel)
+    }
+}
+
 struct ScreenHeader<Leading: View, Trailing: View>: View {
     let title: String
     let subtitle: String
@@ -45,11 +70,7 @@ struct ScreenHeader<Leading: View, Trailing: View>: View {
             .padding(.horizontal, 10)
         }
         .frame(height: PopoverLayout.headerHeight)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(AppTheme.text.opacity(0.08))
-                .frame(height: 1)
-        }
+        .overlay(alignment: .bottom) { HairlineDivider() }
     }
 }
 

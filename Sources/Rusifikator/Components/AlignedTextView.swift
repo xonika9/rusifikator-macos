@@ -1,10 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Кнопка SwiftUI, которая лежит в правом верхнем углу текстового поля.
-///
-/// Само поле её не рисует, но обязано знать её место: под кнопкой находится
-/// `NSTextView`, и без этого он ставит там каретку вместо указателя.
 struct TextAccessoryButton: Equatable {
     let size: CGSize
     let inset: CGFloat
@@ -176,8 +172,6 @@ struct AlignedTextView: NSViewRepresentable {
             text.wrappedValue = textView.string
             placeholderLabel?.isHidden = !textView.string.isEmpty
 
-            // Вставка большого текста приходит сюда, а не через обновление
-            // связанного значения: ползунок должен сразу знать полный объём.
             container?.layOutWholeText()
         }
 
@@ -207,7 +201,6 @@ final class AlignedTextContainer: NSView {
         }
     }
 
-    /// Место кнопки в координатах поля, если она есть.
     var accessoryButtonFrame: NSRect? {
         guard let button = trailingAccessoryButton,
               button.size.width > 0,
@@ -222,7 +215,6 @@ final class AlignedTextContainer: NSView {
         )
     }
 
-    /// Указатель над кнопкой. Выключенная кнопка не обещает нажатия.
     var accessoryCursor: NSCursor {
         trailingAccessoryButton?.isEnabled == true ? .pointingHand : .arrow
     }
@@ -296,17 +288,12 @@ final class AlignedTextContainer: NSView {
         super.layout()
         updateAccessoryCursorArea()
 
-        // Ширина задаёт переносы строк, поэтому после её изменения весь текст
-        // раскладывается заново. Повторные проходы при той же ширине не нужны
-        // и только зациклили бы раскладку.
         if bounds.width != laidOutWidth {
             laidOutWidth = bounds.width
             layOutWholeText()
         }
     }
 
-    /// Полоса прокрутки начинается ниже кнопки: под кнопку она уходить не
-    /// должна, иначе ползунок и иконка налезают друг на друга.
     private func updateScrollerInsets() {
         guard let button = trailingAccessoryButton else {
             scrollView.scrollerInsets = NSEdgeInsets()
@@ -327,8 +314,6 @@ final class AlignedTextContainer: NSView {
             return
         }
         accessoryCursorView.isHidden = false
-        // Область указателя сама следит за сменой курсора, а вот за место
-        // отвечает раскладка: пересчитывать его на каждом проходе не нужно.
         accessoryCursorView.cursor = accessoryCursor
         guard frame != laidOutAccessoryFrame else {
             return
@@ -345,8 +330,6 @@ final class AlignedTextContainer: NSView {
     /// уменьшается на ходу. После полной раскладки он сразу показывает
     /// настоящий объём текста.
     func layOutWholeText() {
-        // До назначения ширины переносы ещё не определены. layout() выполнит
-        // полный проход, как только поле получит ненулевой размер.
         guard bounds.width > 0 else {
             return
         }
@@ -361,10 +344,6 @@ final class AlignedTextContainer: NSView {
     }
 }
 
-/// Прозрачная площадка под кнопкой, которая владеет только курсором.
-///
-/// Кнопку рисует и обрабатывает SwiftUI выше, поэтому нажатия сюда не
-/// заходят: `hitTest` пропускает их дальше.
 final class AccessoryCursorView: NSView {
     var cursor: NSCursor = .pointingHand {
         didSet {
@@ -449,8 +428,6 @@ final class PassthroughLabel: NSTextField {
         nil
     }
 
-    /// Подсказка уже озвучивается как placeholder текстового поля,
-    /// поэтому отдельный NSTextField не должен попадать в дерево доступности.
     nonisolated override func accessibilityChildren() -> [Any]? {
         []
     }

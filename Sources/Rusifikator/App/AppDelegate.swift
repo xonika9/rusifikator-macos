@@ -117,8 +117,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NSApplication.shared.terminate(nil)
     }
 
-    /// Another copy of the application was started and asked this one to come
-    /// forward instead of opening a second menu bar icon.
     private func activateFromAnotherInstance() {
         guard !isTerminating else { return }
         NSApplication.shared.activate()
@@ -137,8 +135,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func configurePopover() {
-        // The popover draws fixed light surfaces, so its controls must resolve
-        // native colors against Aqua even when the system uses Dark Mode.
         popover.appearance = NSAppearance(named: .aqua)
         popover.behavior = .transient
         popover.animates = true
@@ -271,16 +267,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         installPopoverContentIfNeeded()
 
-        if popover.isShown {
-            popover.contentViewController?.view.window?.makeKey()
-            return
+        if !popover.isShown {
+            popover.show(
+                relativeTo: button.bounds,
+                of: button,
+                preferredEdge: .minY
+            )
         }
-
-        popover.show(
-            relativeTo: button.bounds,
-            of: button,
-            preferredEdge: .minY
-        )
         popover.contentViewController?.view.window?.makeKey()
     }
 

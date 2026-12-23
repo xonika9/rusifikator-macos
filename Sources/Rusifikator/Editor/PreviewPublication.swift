@@ -1,8 +1,7 @@
 import Foundation
 
-/// One delivery task per request, with a latest-value slot instead of one task
-/// per delta. The first delivery is prompt; subsequent deliveries use 100ms.
 final class PreviewPublication: @unchecked Sendable {
+    private static let deliveryInterval: Duration = .milliseconds(100)
     private let lock = NSLock()
     private var latest: String?
     private var delivery: Task<Void, Never>?
@@ -24,7 +23,7 @@ final class PreviewPublication: @unchecked Sendable {
                 guard let self else { return }
                 while !Task.isCancelled {
                     guard self.deliverLatest() else { break }
-                    do { try await self.clock.sleep(until: self.clock.now.advanced(by: .milliseconds(100))) }
+                    do { try await self.clock.sleep(until: self.clock.now.advanced(by: Self.deliveryInterval)) }
                     catch { break }
                     let hasMore = self.lock.withLock { () -> Bool in
                         if self.latest != nil && !self.closed { return true }

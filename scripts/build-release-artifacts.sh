@@ -1,9 +1,5 @@
 #!/bin/zsh
 
-# Builds every artifact a release needs, from the packaged application to the
-# signed update metadata. Nothing here talks to the network or publishes
-# anything: the result is a local dist/release directory.
-
 set -euo pipefail
 
 source "${0:A:h}/release-metadata.sh"
@@ -36,8 +32,6 @@ print -r -- "$notes" > "$release_notes_path"
   exit 1
 }
 
-# The markdown file has done its job; only the artifacts that are published
-# stay in the directory.
 rm -f "$sparkle_notes_path"
 rm -rf "$release_dir/old_updates"
 

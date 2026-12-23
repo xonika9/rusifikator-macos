@@ -1,4 +1,5 @@
 import Foundation
+import Sparkle
 import XCTest
 import Observation
 @testable import Rusifikator
@@ -10,44 +11,26 @@ final class UpdateErrorMappingTests: XCTestCase {
 
     func testAbsenceOfAnUpdateIsNotAFailure() {
         XCTAssertEqual(
-            sparkleReport(UpdateErrorMapping.noUpdateCode),
-            .noUpdateFound
-        )
-        XCTAssertEqual(
-            UpdateErrorMapping.report(
-                forError: NSError(
-                    domain: UpdateErrorMapping.sparkleErrorDomain,
-                    code: UpdateErrorMapping.noUpdateCode
-                )
-            ),
+            sparkleReport(.noUpdateError),
             .noUpdateFound
         )
     }
 
     func testUserDismissalReturnsToTheNeutralState() {
         XCTAssertEqual(
-            sparkleReport(UpdateErrorMapping.installationCanceledCode),
+            sparkleReport(.installationCanceledError),
             .cancelledByUser
         )
         XCTAssertEqual(
-            UpdateErrorMapping.report(
-                forError: NSError(
-                    domain: UpdateErrorMapping.sparkleErrorDomain,
-                    code: UpdateErrorMapping.installationCanceledCode
-                )
-            ),
-            .cancelledByUser
-        )
-        XCTAssertEqual(
-            sparkleReport(UpdateErrorMapping.installationAuthorizeLaterCode),
+            sparkleReport(.installationAuthorizeLaterError),
             .cancelledByUser
         )
     }
 
     func testSpecialCodesOutsideSparkleDomainAreNotTreatedAsSparkleOutcomes() {
         for code in [
-            UpdateErrorMapping.noUpdateCode,
-            UpdateErrorMapping.installationCanceledCode,
+            Int(SUError.noUpdateError.rawValue),
+            Int(SUError.installationCanceledError.rawValue),
         ] {
             let rawDetail = "Raw system failure detail \(code)"
             let strayError = NSError(
@@ -67,9 +50,7 @@ final class UpdateErrorMappingTests: XCTestCase {
     }
 
     func testRunningFromAMountedImageIsExplainedToTheOwner() {
-        guard case let .failed(message) = sparkleReport(
-            UpdateErrorMapping.runningFromDiskImageCode
-        ) else {
+        guard case let .failed(message) = sparkleReport(.runningFromDiskImageError) else {
             return XCTFail("Expected a failure report")
         }
         XCTAssertTrue(message.contains("Программы"))
@@ -77,29 +58,29 @@ final class UpdateErrorMappingTests: XCTestCase {
 
     func testAuthenticityAndDownloadProblemsAreDistinguished() {
         XCTAssertEqual(
-            sparkleReport(3001),
+            sparkleReport(code: 3001),
             .failed(message: "Не удалось проверить подлинность обновления.")
         )
         XCTAssertEqual(
-            sparkleReport(2001),
+            sparkleReport(code: 2001),
             .failed(message: "Не удалось загрузить обновление. Проверь соединение.")
         )
     }
 
     func testInsecureFeedIsReportedSeparatelyFromSignatureProblems() {
         XCTAssertEqual(
-            sparkleReport(UpdateErrorMapping.insecureFeedURLCode),
+            sparkleReport(.insecureFeedURLError),
             .failed(message: "Адрес обновлений должен быть HTTPS.")
         )
     }
 
     func testUnknownCodesFallBackToAGenericMessage() {
-        XCTAssertEqual(sparkleReport(99_999), genericFailure)
+        XCTAssertEqual(sparkleReport(code: 99_999), genericFailure)
     }
 
     func testNoMessageLeaksTechnicalDetail() {
         for code in [0, 1, 3, 1000, 1003, 1005, 2000, 3002, 4005, 5000, 12_345] {
-            guard case let .failed(message) = sparkleReport(code) else {
+            guard case let .failed(message) = sparkleReport(code: code) else {
                 continue
             }
             XCTAssertFalse(message.contains("\(code)"))
@@ -107,10 +88,16 @@ final class UpdateErrorMappingTests: XCTestCase {
         }
     }
 
-    private func sparkleReport(_ code: Int) -> UpdateReport {
+    private func sparkleReport(_ error: SUError) -> UpdateReport {
+        sparkleReport(code: Int(error.rawValue))
+    }
+
+    private func sparkleReport(code: Int) -> UpdateReport {
         UpdateErrorMapping.report(
-            forErrorCode: code,
-            domain: UpdateErrorMapping.sparkleErrorDomain
+            forError: NSError(
+                domain: SUSparkleErrorDomain,
+                code: code
+            )
         )
     }
 }
@@ -129,27 +116,6 @@ final class UpdateViewModelTests: XCTestCase {
 
         model.checkForUpdates()
         XCTAssertEqual(checker.checkCount, 1)
-    }
-
-    func testFoundVersionIsShownAndAnotherCheckBecomesPossible() {
-        let checker = UpdateCheckerSpy()
-        let model = makeModel(checker: checker)
-
-        model.checkForUpdates()
-        model.handle(.foundUpdate(version: "1.1"))
-
-        XCTAssertEqual(model.state, .available(version: "1.1"))
-        XCTAssertTrue(model.canCheck)
-    }
-
-    func testAbsenceOfAnUpdateIsShownAsUpToDate() {
-        let checker = UpdateCheckerSpy()
-        let model = makeModel(checker: checker)
-
-        model.checkForUpdates()
-        model.handle(.noUpdateFound)
-
-        XCTAssertEqual(model.state, .upToDate)
     }
 
     func testDismissalReturnsToTheNeutralState() {

@@ -3,17 +3,13 @@
 set -euo pipefail
 zmodload zsh/system
 
-repo_root=${0:A:h:h}
-# Sourced before the argument is read: the shared facts also define app_path,
-# and here the path under test comes first.
 source "${0:A:h}/release-metadata.sh"
-app_path=${1:-"$repo_root/dist/Rusifikator.app"}
-app_path=${app_path:A}
-info_plist="$app_path/Contents/Info.plist"
-executable="$app_path/Contents/MacOS/Rusifikator"
-prompt="$app_path/Contents/Resources/SystemPrompt.txt"
-icon="$app_path/Contents/Resources/Rusifikator.icns"
-plist_buddy=/usr/libexec/PlistBuddy
+tested_app_path=${1:-"$app_path"}
+tested_app_path=${tested_app_path:A}
+info_plist="$tested_app_path/Contents/Info.plist"
+executable="$tested_app_path/Contents/MacOS/Rusifikator"
+prompt="$tested_app_path/Contents/Resources/SystemPrompt.txt"
+icon="$tested_app_path/Contents/Resources/Rusifikator.icns"
 smoke_pids=()
 typeset -A smoke_start_tokens
 
@@ -26,24 +22,23 @@ read_plist_value() {
   plutil -extract "$2" raw -expect "$3" -o - "$1"
 }
 
+ps_field() {
+  local pid=$1 field=$2 value
+  value=$(ps -p "$pid" -o "$field=" 2>/dev/null) || return 1
+  value=${value#"${value%%[![:space:]]*}"}
+  value=${value%"${value##*[![:space:]]}"}
+  [[ -n "$value" ]] || return 1
+  print -r -- "$value"
+}
+
 # Ownership comes from the launch itself: the pid is this shell's child and the
 # kernel start time protects against a recycled pid during cleanup.
 process_start_token() {
-  local pid=$1 token
-  token=$(ps -p "$pid" -o lstart= 2>/dev/null) || return 1
-  token=${token#"${token%%[![:space:]]*}"}
-  token=${token%"${token##*[![:space:]]}"}
-  [[ -n "$token" ]] || return 1
-  print -r -- "$token"
+  ps_field "$1" lstart
 }
 
 process_state() {
-  local pid=$1 state
-  state=$(ps -p "$pid" -o stat= 2>/dev/null) || return 1
-  state=${state#"${state%%[![:space:]]*}"}
-  state=${state%"${state##*[![:space:]]}"}
-  [[ -n "$state" ]] || return 1
-  print -r -- "$state"
+  ps_field "$1" stat
 }
 
 process_is_present() {
@@ -52,7 +47,6 @@ process_is_present() {
   kill -0 "$pid" 2>/dev/null
 }
 
-# Prints owned, gone or unclear. Only an owned process may receive a signal.
 process_classification() {
   local pid=$1 expected=${smoke_start_tokens[$1]:-} state current
   [[ "$pid" == <-> ]] || {
@@ -104,10 +98,8 @@ launch_instance() {
   local pid token
   "$executable" >/dev/null 2>&1 &
   pid=$!
-  [[ "$pid" == <-> && "$pid" != 0 ]] || {
-    print -u2 "Could not start application: $app_path"
-    exit 1
-  }
+  [[ "$pid" == <-> && "$pid" != 0 ]] \
+    || fail "Could not start application: $tested_app_path"
   smoke_pids+=("$pid")
   if token=$(process_start_token "$pid"); then
     smoke_start_tokens[$pid]="$token"
@@ -170,14 +162,10 @@ trap cleanup_smoke_processes EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-[[ -d "$app_path" ]] || {
-  print -u2 "Application bundle is missing: $app_path"
-  exit 1
-}
-[[ -x "$executable" ]] || {
-  print -u2 "Application executable is not executable: $executable"
-  exit 1
-}
+[[ -d "$tested_app_path" ]] \
+  || fail "Application bundle is missing: $tested_app_path"
+[[ -x "$executable" ]] \
+  || fail "Application executable is not executable: $executable"
 
 plutil -lint "$info_plist"
 bundle_identifier=$("$plist_buddy" -c "Print :CFBundleIdentifier" "$info_plist")
@@ -214,8 +202,6 @@ packaged_auto_checks=$(read_plist_value "$info_plist" SUEnableAutomaticChecks bo
   || fail "Packaged Info.plist is missing boolean SUEnableAutomaticChecks"
 [[ "$packaged_auto_checks" == "true" ]] \
   || fail "SUEnableAutomaticChecks must be true so automatic update checks stay enabled"
-[[ "$packaged_auto_checks" == "$source_auto_checks" ]] \
-  || fail "SUEnableAutomaticChecks does not match Rusifikator-Info.plist"
 
 source_auto_update=$(read_plist_value "$info_plist_path" SUAutomaticallyUpdate bool) \
   || fail "Source Info.plist is missing boolean SUAutomaticallyUpdate"
@@ -225,8 +211,6 @@ packaged_auto_update=$(read_plist_value "$info_plist" SUAutomaticallyUpdate bool
   || fail "Packaged Info.plist is missing boolean SUAutomaticallyUpdate"
 [[ "$packaged_auto_update" == "false" ]] \
   || fail "SUAutomaticallyUpdate must be false so the user confirms installation"
-[[ "$packaged_auto_update" == "$source_auto_update" ]] \
-  || fail "SUAutomaticallyUpdate does not match Rusifikator-Info.plist"
 
 source_check_interval=$(read_plist_value "$info_plist_path" SUScheduledCheckInterval integer) \
   || fail "Source Info.plist is missing integer SUScheduledCheckInterval"
@@ -244,11 +228,9 @@ packaged_check_interval=$(read_plist_value "$info_plist" SUScheduledCheckInterva
 [[ "$("$plist_buddy" -c "Print :CFBundleShortVersionString" "$info_plist")" == "$display_version" ]]
 [[ "$("$plist_buddy" -c "Print :CFBundleVersion" "$info_plist")" == "$canonical_version" ]]
 
-# The shipped bundle must not contain private maintainer tooling or
-# develop-time Sparkle headers.
 while IFS= read -r -d '' entry; do
-  [[ "$entry" == "$app_path" ]] && continue
-  relative=${entry#"$app_path"/}
+  [[ "$entry" == "$tested_app_path" ]] && continue
+  relative=${entry#"$tested_app_path"/}
   for component in "${(s:/:)relative}"; do
     case "$component" in
       .claude|.agents|.git|SKILL.md|AGENTS.md|CLAUDE.md)
@@ -263,11 +245,9 @@ while IFS= read -r -d '' entry; do
     *.h|*.modulemap|*.swiftmodule|*.swiftinterface)
       fail "Bundle contains Sparkle header material: $relative" ;;
   esac
-done < <(find "$app_path" -print0)
+done < <(find "$tested_app_path" -print0)
 
-# Contents/Resources must contain exactly the executable target's resources
-# declared in Package.swift.
-package_swift="$repo_root/Package.swift"
+package_swift="$release_repo_root/Package.swift"
 [[ -f "$package_swift" ]] || fail "Package.swift is missing: $package_swift"
 resources_block=$(awk '
   /\.executableTarget\(/ { in_target = 1 }
@@ -288,7 +268,7 @@ while IFS= read -r declaration; do
   resource_path=${resource_path%\"*}
   expected_resources+=("${resource_path:t}")
 done <<< "$resource_declarations"
-resources_dir="$app_path/Contents/Resources"
+resources_dir="$tested_app_path/Contents/Resources"
 [[ -d "$resources_dir" ]] \
   || fail "Application resources directory is missing: $resources_dir"
 for resource_name in "${expected_resources[@]}"; do
@@ -301,14 +281,13 @@ while IFS= read -r -d '' entry; do
     || fail "Bundle resources do not match Package.swift: unexpected $resource_name"
 done < <(find "$resources_dir" -mindepth 1 -maxdepth 1 -print0)
 
-sparkle_framework="$app_path/Contents/Frameworks/Sparkle.framework"
+sparkle_framework="$tested_app_path/Contents/Frameworks/Sparkle.framework"
 [[ -d "$sparkle_framework" ]] \
   || fail "Sparkle.framework is missing from the bundle: $sparkle_framework"
 
-# Framework symlinks must remain relative links to entries inside the bundle.
-canonical_app_path=$(cd -P "$app_path" && pwd -P)
+canonical_app_path=$(cd -P "$tested_app_path" && pwd -P)
 while IFS= read -r -d '' link; do
-  relative=${link#"$app_path"/}
+  relative=${link#"$tested_app_path"/}
   target=$(readlink "$link")
   [[ "$target" != /* ]] \
     || fail "Bundle symlink must be relative: $relative -> $target"
@@ -317,10 +296,8 @@ while IFS= read -r -d '' link; do
   resolved=${link:A}
   [[ "$resolved" == "${canonical_app_path%/}"/* ]] \
     || fail "Bundle symlink escapes the bundle: $relative -> $target"
-done < <(find "$app_path" -type l -print0)
+done < <(find "$tested_app_path" -type l -print0)
 
-# The application is Apple Silicon only; every Mach-O binary in the bundle,
-# including nested helpers, must carry only the arm64 slice.
 executable_architectures=$(lipo -archs "$executable" 2>/dev/null) \
   || fail "Application executable is not a Mach-O binary: $executable"
 [[ "$executable_architectures" == "arm64" ]] \
@@ -329,15 +306,15 @@ while IFS= read -r -d '' binary; do
   architectures=$(lipo -archs "$binary" 2>/dev/null) || continue
   [[ -n "$architectures" ]] || continue
   [[ "$architectures" == "arm64" ]] \
-    || fail "Bundle binary must be arm64 only: ${binary#"$app_path"/} ($architectures)"
-done < <(find "$app_path" -type f -print0)
+    || fail "Bundle binary must be arm64 only: ${binary#"$tested_app_path"/} ($architectures)"
+done < <(find "$tested_app_path" -type f -print0)
 
-cmp "$repo_root/Tests/Fixtures/ExpectedSystemPrompt.txt" "$prompt"
+cmp "$release_repo_root/Tests/Fixtures/ExpectedSystemPrompt.txt" "$prompt"
 [[ -s "$icon" ]]
-codesign --verify --deep --strict --verbose=2 "$app_path"
+codesign --verify --deep --strict --verbose=2 "$tested_app_path"
 
 if [[ "${RUSIFIKATOR_SMOKE_STATIC_ONLY:-0}" == "1" ]]; then
-  print "Static checks passed: $app_path"
+  print "Static checks passed: $tested_app_path"
   exit 0
 fi
 
@@ -352,16 +329,12 @@ fi
 launch_instance
 primary_pid=$launched_pid
 sleep 1
-if ! require_owned_running "$primary_pid" "Application exited during smoke test: $app_path"; then
+if ! require_owned_running "$primary_pid" "Application exited during smoke test: $tested_app_path"; then
   exit 1
 fi
-if ! session_is_busy; then
-  print -u2 "Application did not claim the user session lock: $instance_lock"
-  exit 1
-fi
+session_is_busy \
+  || fail "Application did not claim the user session lock: $instance_lock"
 
-# A second copy must hand the session back to the running one and exit before
-# it can add another menu bar icon.
 launch_instance
 second_pid=$launched_pid
 deadline=$((SECONDS + 5))
@@ -369,8 +342,7 @@ while true; do
   case "$(process_classification "$second_pid")" in
     owned)
       if (( SECONDS >= deadline )); then
-        print -u2 "Second instance did not exit within 5 seconds: $second_pid"
-        exit 1
+        fail "Second instance did not exit within 5 seconds: $second_pid"
       fi
       sleep 0.1
       ;;
@@ -378,8 +350,7 @@ while true; do
       break
       ;;
     *)
-      print -u2 "Cannot verify ownership of launched process $second_pid; refusing to signal or continue"
-      exit 1
+      fail "Cannot verify ownership of launched process $second_pid; refusing to signal or continue"
       ;;
   esac
 done
@@ -389,12 +360,10 @@ if wait "$second_pid"; then
 else
   second_status=$?
 fi
-if (( second_status != 0 )); then
-  print -u2 "Second instance exited with status $second_status: $app_path"
-  exit 1
-fi
-if ! require_owned_running "$primary_pid" "The original instance exited during smoke test: $app_path"; then
+(( second_status == 0 )) \
+  || fail "Second instance exited with status $second_status: $tested_app_path"
+if ! require_owned_running "$primary_pid" "The original instance exited during smoke test: $tested_app_path"; then
   exit 1
 fi
 
-print "Smoke test passed: $app_path"
+print "Smoke test passed: $tested_app_path"

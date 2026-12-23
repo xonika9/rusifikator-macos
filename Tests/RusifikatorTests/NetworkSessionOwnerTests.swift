@@ -194,7 +194,7 @@ final class NetworkSessionOwnerTests: XCTestCase {
 
     func testCancellingEditorRequestLeavesParallelConnectionCheckAndFollowingRequestIndependent() async throws {
         let owner = NetworkSessionOwner(protocolClasses: [ControlledNetworkProtocol.self])
-        let events = NetworkEvents()
+        let events = RecordedNetworkDiagnostics()
         let client = OpenAICompatibleClient(sessionOwner: owner, diagnosticSink: { events.append($0) })
         let startedA = expectation(description: "Editor request delivered")
         let startedB = expectation(description: "Connection check delivered")
@@ -231,16 +231,16 @@ final class NetworkSessionOwnerTests: XCTestCase {
         let requests = ControlledNetworkProtocol.requests
         XCTAssertEqual(requests.count, 3)
         XCTAssertEqual(Set(requests.compactMap { $0.value(forHTTPHeaderField: "Authorization") }), ["Bearer first", "Bearer second", "Bearer third"])
-        XCTAssertTrue(events.values.contains { if case .response = $0 { return true }; return false })
-        XCTAssertTrue(events.values.contains { if case .completed = $0 { return true }; return false })
-        XCTAssertTrue(events.values.contains { if case .metrics = $0 { return true }; return false })
+        XCTAssertTrue(events.events.contains { if case .response = $0 { return true }; return false })
+        XCTAssertTrue(events.events.contains { if case .completed = $0 { return true }; return false })
+        XCTAssertTrue(events.events.contains { if case .metrics = $0 { return true }; return false })
         owner.close()
         await owner.drain()
     }
 
     func testCancellingRequestDoesNotInvalidateAnotherTaskOnTheSameSession() async throws {
         let owner = NetworkSessionOwner(protocolClasses: [ControlledNetworkProtocol.self])
-        let events = NetworkEvents()
+        let events = RecordedNetworkDiagnostics()
         let client = OpenAICompatibleClient(sessionOwner: owner, diagnosticSink: { events.append($0) })
         let startedA = expectation(description: "Editor request delivered")
         let startedB = expectation(description: "Connection check delivered")
@@ -584,7 +584,7 @@ final class NetworkSessionOwnerTests: XCTestCase {
 
     func testTLSFailureAfterResponseHeadersWithZeroBodyNeverRepeatsPost() async throws {
         let owner = NetworkSessionOwner(protocolClasses: [ControlledNetworkProtocol.self])
-        let events = NetworkEvents()
+        let events = RecordedNetworkDiagnostics()
         let started = expectation(description: "POST delivered")
         ControlledNetworkProtocol.prepare { _ in started.fulfill() }
         defer { ControlledNetworkProtocol.reset(); owner.close() }
@@ -595,7 +595,7 @@ final class NetworkSessionOwnerTests: XCTestCase {
         }
         await fulfillment(of: [started], timeout: 2)
         ControlledNetworkProtocol.deliverResponseHeaders(authorization: "Bearer synthetic")
-        XCTAssertTrue(events.values.contains { if case .response = $0 { return true }; return false })
+        XCTAssertTrue(events.events.contains { if case .response = $0 { return true }; return false })
         ControlledNetworkProtocol.onStart = { _ in
             XCTFail("TLS failure after response headers must not retry")
             ControlledNetworkProtocol.complete(authorization: "Bearer synthetic", content: "Unexpected retry")
@@ -692,7 +692,7 @@ final class NetworkSessionOwnerTests: XCTestCase {
             else { XCTFail("A pre-send TLS failure must never issue a third POST") }
         }
         defer { ControlledNetworkProtocol.reset(); owner.close() }
-        let events = NetworkEvents()
+        let events = RecordedNetworkDiagnostics()
         let client = OpenAICompatibleClient(sessionOwner: owner, clock: clock, diagnosticSink: { events.append($0) })
         let id = UUID(uuidString: "A1B2C3D4-1111-2222-3333-444455556666")!
         let task = Task {
@@ -714,11 +714,17 @@ final class NetworkSessionOwnerTests: XCTestCase {
             XCTFail("Repeated pre-send TLS failure must fail")
         } catch {
             XCTAssertEqual(error as? APIError, .secureConnectionFailed(requestCode: "A1B2C3D4"))
+            XCTAssertEqual(
+                error.localizedDescription,
+                "Не удалось установить защищённое соединение. "
+                    + "Текст не был отправлен. Возможная причина — VPN или временный сбой сервера. "
+                    + "Повтори запрос или смени сервер VPN. Код запроса: A1B2C3D4."
+            )
         }
         clock.advance(by: .seconds(5))
         XCTAssertEqual(ControlledNetworkProtocol.requests.count, 2)
         XCTAssertEqual(
-            events.values.filter { if case .retryingTLS = $0 { return true }; return false }.count,
+            events.events.filter { if case .retryingTLS = $0 { return true }; return false }.count,
             1
         )
         owner.close()
@@ -727,13 +733,13 @@ final class NetworkSessionOwnerTests: XCTestCase {
 
     func testEditorShutdownDuringRealStreamRejectsLateDataAndDrainsAfterInvalidation() async throws {
         let owner = NetworkSessionOwner(protocolClasses: [ControlledNetworkProtocol.self])
-        let events = NetworkEvents()
+        let events = RecordedNetworkDiagnostics()
         let started = expectation(description: "Streaming request delivered")
         ControlledNetworkProtocol.prepare { _ in started.fulfill() }
         defer { ControlledNetworkProtocol.reset(); owner.close() }
         let client = OpenAICompatibleClient(sessionOwner: owner, diagnosticSink: { events.append($0) })
         let editor = EditorViewModel(apiClient: OpenAIEditorAPIClient(client: client),
-                                     credentials: StreamCredentials(), clipboard: StreamClipboard())
+                                     credentials: FixedKeyCredentialStore(), clipboard: StreamClipboard())
         let url = try XCTUnwrap(URL(string: "https://synthetic.invalid"))
         let lease = try await owner.acquire(origin: origin(url.absoluteString), timeout: 90)
         editor.source = "synthetic source"
@@ -774,7 +780,7 @@ final class NetworkSessionOwnerTests: XCTestCase {
         XCTAssertNil(editor.errorMessage)
         XCTAssertEqual(ControlledNetworkProtocol.requests.count, 1)
         XCTAssertEqual(ControlledNetworkProtocol.stoppedCount, 1)
-        XCTAssertEqual(events.values.filter { if case .completed = $0 { return true }; return false }.count, 1)
+        XCTAssertEqual(events.events.filter { if case .completed = $0 { return true }; return false }.count, 1)
     }
 
     private func origin(_ url: String) throws -> ProviderOrigin {
@@ -800,13 +806,6 @@ final class NetworkSessionOwnerTests: XCTestCase {
         }
         XCTAssertEqual(try pendingAdmissionCount(in: owner), expected)
     }
-}
-
-private final class NetworkEvents: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: [NetworkDiagnosticEvent] = []
-    var values: [NetworkDiagnosticEvent] { lock.withLock { stored } }
-    func append(_ value: NetworkDiagnosticEvent) { lock.withLock { stored.append(value) } }
 }
 
 private final class ControlledNetworkProtocol: URLProtocol, @unchecked Sendable {
@@ -986,11 +985,6 @@ private final class LockedPermission: @unchecked Sendable {
     func allow() { lock.withLock { allowed = true } }
 }
 
-private struct StreamCredentials: AsyncCredentialStoring {
-    func apiKey(for providerURL: URL) async throws -> String? { "synthetic" }
-    func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) async throws {}
-    func deleteAPIKey(operation: CredentialWriteOperation) async throws {}
-}
 @MainActor private struct StreamClipboard: ClipboardService {
     func copy(_ string: String) -> Bool {
         XCTFail("Shutdown must not copy a result")

@@ -3,17 +3,6 @@ import SwiftUI
 struct EditorView: View {
     private static let textSurfaceHeight: CGFloat = 149
 
-    private static func accessoryButton(isEnabled: Bool) -> TextAccessoryButton {
-        TextAccessoryButton(
-            size: CGSize(
-                width: TextSurfaceAccessory.size,
-                height: TextSurfaceAccessory.size
-            ),
-            inset: TextSurfaceAccessory.inset,
-            isEnabled: isEnabled
-        )
-    }
-
     @Bindable var editor: EditorViewModel
     let history: HistoryStore
     let settings: SettingsViewModel
@@ -49,26 +38,22 @@ struct EditorView: View {
             title: "Русификатор",
             subtitle: "готовит текст к отправке",
             trailing: {
-                Button(action: openHistory) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 14))
-                        .frame(width: 30, height: 30)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(QuietIconButtonStyle())
-                .help("История последних обработок")
-                .accessibilityLabel("Открыть историю")
+                HeaderIconButton(
+                    systemImage: "clock.arrow.circlepath",
+                    size: 14,
+                    help: "История последних обработок",
+                    accessibilityLabel: "Открыть историю",
+                    action: openHistory
+                )
 
-                Button(action: openSettings) {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 15))
-                        .frame(width: 30, height: 30)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(QuietIconButtonStyle())
+                HeaderIconButton(
+                    systemImage: "gearshape",
+                    size: 15,
+                    help: "Настройки (⌘,)",
+                    accessibilityLabel: "Открыть настройки",
+                    action: openSettings
+                )
                 .keyboardShortcut(",", modifiers: .command)
-                .help("Настройки (⌘,)")
-                .accessibilityLabel("Открыть настройки")
             }
         )
     }
@@ -96,7 +81,7 @@ struct EditorView: View {
             isFocused: $sourceIsFocused,
             placeholder: "Вставь сюда надиктованный текст…",
             isEditable: editor.isSourceEditable,
-            trailingAccessoryButton: Self.accessoryButton(isEnabled: clearIsAvailable),
+            trailingAccessoryButton: TextSurfaceAccessory.button(isEnabled: clearIsAvailable),
             accessibilityLabel: "Исходная расшифровка",
             accessibilityHint: "Вставь текст, который нужно обработать"
         )
@@ -296,7 +281,7 @@ struct EditorView: View {
             isEditable: false,
             isSelectable: editor.canCopy,
             preservesScrollPosition: true,
-            trailingAccessoryButton: Self.accessoryButton(
+            trailingAccessoryButton: TextSurfaceAccessory.button(
                 isEnabled: editor.canCopy
             ),
             accessibilityLabel: editor.canCopy
@@ -311,7 +296,7 @@ struct EditorView: View {
                         .frame(width: TextSurfaceAccessory.size, height: TextSurfaceAccessory.size)
                         .background {
                             TextSurfaceVeil(surface: AppTheme.surface)
-                                .padding(-6)
+                                .padding(-TextSurfaceAccessory.veilOverhang)
                         }
                         .allowsHitTesting(false)
                         .help("Ответ ещё готовится; копирование пока недоступно")
@@ -328,12 +313,7 @@ struct EditorView: View {
             }
             .padding(TextSurfaceAccessory.inset)
         }
-        .background(AppTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(AppTheme.line, lineWidth: 1)
-        }
+        .textSurfaceChrome()
     }
 
     @ViewBuilder
@@ -351,17 +331,7 @@ struct EditorView: View {
 
                 Spacer(minLength: 0)
 
-                Button(
-                    history.isRetryingPersistence
-                        ? "Сохранение…"
-                        : "Повторить"
-                ) {
-                    history.retryPersistence()
-                }
-                .font(.system(size: 10, weight: .medium))
-                .buttonStyle(.plain)
-                .foregroundStyle(AppTheme.accent)
-                .disabled(!history.canRetryPersistence)
+                HistoryRetryButton(history: history)
             }
             .frame(height: 28)
             .accessibilityElement(children: .contain)
@@ -376,9 +346,6 @@ struct EditorView: View {
         }
     }
 
-    /// Пока идёт обработка, кнопка очистки остаётся на месте, но выключена:
-    /// исчезающая и появляющаяся кнопка дёргает интерфейс сильнее, чем
-    /// неактивная.
     private var clearIsAvailable: Bool {
         editor.canClear && editor.isSourceEditable
     }

@@ -5,13 +5,10 @@ enum AppMetadata {
         menuHeader(info: Bundle.main.infoDictionary ?? [:])
     }
 
-    /// User-facing version, for example `26.11.22.1`.
     static var displayVersion: String {
         displayVersion(info: Bundle.main.infoDictionary ?? [:])
     }
 
-    /// Version the update channel compares. Releases keep it equal to the
-    /// user-facing one.
     static var canonicalVersion: String {
         canonicalVersion(info: Bundle.main.infoDictionary ?? [:])
     }

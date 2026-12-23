@@ -1,624 +1,4 @@
-import Foundation
-import Observation
 import SwiftUI
-
-protocol ConnectionChecking: Sendable {
-    func checkConnection(
-        baseURL: URL,
-        model: String,
-        apiKey: String
-    ) async throws
-}
-
-extension OpenAICompatibleClient: ConnectionChecking {
-    func checkConnection(
-        baseURL: URL,
-        model: String,
-        apiKey: String
-    ) async throws {
-        try await checkConnection(
-            baseURL: baseURL,
-            model: model,
-            apiKey: apiKey,
-            systemPrompt: FixedSystemPrompt.text
-        )
-    }
-}
-
-@Observable
-@MainActor
-final class SettingsViewModel {
-    private struct ConnectionDraft: Equatable, Sendable {
-        let providerURL: String
-        let model: String
-        let apiKey: String
-    }
-
-    enum ConnectionState: Equatable {
-        case idle
-        case checking
-        case success
-        case failure(String)
-    }
-
-    enum SaveState: Equatable {
-        case idle
-        case success
-        case failure(String)
-    }
-
-    struct Feedback: Equatable {
-        let text: String
-        let isError: Bool
-    }
-
-    var draftProviderURL: String {
-        didSet {
-            draftDidChange()
-        }
-    }
-    var draftModel: String {
-        didSet {
-            draftDidChange()
-        }
-    }
-    var draftAPIKey: String {
-        didSet {
-            draftAPIKeyGeneration += 1
-            updateDraftKeyOrigin(previousKey: oldValue)
-            draftDidChange()
-        }
-    }
-    var draftPartialPreviewEnabled: Bool { didSet { draftDidChange() } }
-    var showsAPIKey = false
-
-    private(set) var connectionState: ConnectionState = .idle
-    private(set) var saveState: SaveState = .idle
-    private(set) var loadMessage: String?
-    private(set) var loginItemStatus: LoginItemController.Status
-    private(set) var loginItemMessage: String?
-
-    private(set) var isSaving = false
-    private(set) var isShuttingDown = false
-
-    private(set) var currentAPIKey: String
-
-    @ObservationIgnored
-    private let store: SettingsStore
-
-    @ObservationIgnored
-    private let credentials: any AsyncCredentialStoring
-
-    @ObservationIgnored
-    private let connectionChecker: any ConnectionChecking
-
-    @ObservationIgnored
-    private let loginItem: LoginItemController
-
-    @ObservationIgnored
-    private var connectionTask: Task<Void, Never>?
-
-    @ObservationIgnored
-    private var activeConnectionCheckID: UUID?
-
-    @ObservationIgnored
-    private var draftAPIKeyOrigin: ProviderOrigin?
-
-    @ObservationIgnored private var draftGeneration = 0
-    @ObservationIgnored private var draftAPIKeyGeneration = 0
-    @ObservationIgnored private var loadID: UUID?
-    @ObservationIgnored private var loadTask: Task<Void, Never>?
-    @ObservationIgnored private var didRequestInitialCredentialLoad = false
-    @ObservationIgnored private var activeWrite: CredentialWriteOperation?
-    @ObservationIgnored private var saveWaiters: [CheckedContinuation<Void, Never>] = []
-    @ObservationIgnored private var settingsPresentationGeneration = 0
-    @ObservationIgnored private var feedbackOrder = 0
-    @ObservationIgnored private var loadMessageOrder = 0
-    @ObservationIgnored private var loginItemMessageOrder = 0
-    @ObservationIgnored private var connectionFailureOrder = 0
-    @ObservationIgnored private var saveFailureOrder = 0
-    @ObservationIgnored private var saveSuccessOrder = 0
-    @ObservationIgnored private var failedLoginItemTarget: Bool?
-
-    init(
-        store: SettingsStore = SettingsStore(),
-        credentials: any AsyncCredentialStoring = AsyncCredentialStore(),
-        connectionChecker: any ConnectionChecking = OpenAICompatibleClient(),
-        loginItem: LoginItemController = LoginItemController()
-    ) {
-        self.store = store
-        self.credentials = credentials
-        self.connectionChecker = connectionChecker
-        self.loginItem = loginItem
-
-        let providerURL = store.providerURLString
-        let model = store.model
-        draftProviderURL = providerURL
-        draftPartialPreviewEnabled = store.partialPreviewEnabled
-        draftModel = model
-        loginItemStatus = loginItem.status
-
-        currentAPIKey = ""
-        draftAPIKey = ""
-    }
-
-    func waitForInitialLoad() async {
-        await loadTask?.value
-    }
-
-    func settingsDidAppear() {
-        refreshLoginItemStatus()
-        guard !didRequestInitialCredentialLoad else { return }
-        didRequestInitialCredentialLoad = true
-        guard !isShuttingDown else { return }
-        reloadCredential()
-    }
-
-    var canChangeAppliedSettings: Bool { !isSaving && !isShuttingDown }
-
-    var canCheckConnection: Bool {
-        connectionTask == nil && canChangeAppliedSettings
-    }
-
-    var loginItemIsEnabled: Bool {
-        loginItemStatus == .enabled || loginItemStatus == .requiresApproval
-    }
-
-    var loginItemRequiresApproval: Bool {
-        loginItemStatus == .requiresApproval
-    }
-
-    func submit(_ editor: EditorViewModel) {
-        guard canChangeAppliedSettings else { return }
-        let values: (url: URL, model: String)
-        do {
-            values = try Self.validatedSettings(
-                urlString: store.providerURLString,
-                model: store.model
-            )
-        } catch {
-            editor.failSubmission(message: Self.userMessage(for: error))
-            return
-        }
-        editor.submit(
-            baseURL: values.url,
-            model: values.model,
-            partialPreviewEnabled: store.partialPreviewEnabled,
-            credentials: credentials
-        )
-    }
-
-    /// Returns true only when the successfully saved generation can close.
-    @discardableResult
-    func save() async -> Bool {
-        guard canChangeAppliedSettings else { return false }
-        showsAPIKey = false
-        let generation = draftGeneration
-        let presentationGeneration = settingsPresentationGeneration
-        let partialPreviewEnabled = draftPartialPreviewEnabled
-        let operation = CredentialWriteOperation()
-        activeWrite = operation
-        isSaving = true
-        defer {
-            showsAPIKey = false
-            finishSaving()
-        }
-        do {
-            let values = try validatedDraft()
-            let key = try validatedDraftAPIKey(for: values.url)
-            invalidateCredentialLoad()
-            let effectiveKey: String
-            if !key.isEmpty {
-                try await credentials.saveAPIKey(key, for: values.url, operation: operation)
-                effectiveKey = key
-            } else {
-                effectiveKey = try await credentials.apiKey(for: values.url) ?? ""
-                // A read has no persisted write whose matching snapshot needs
-                // to survive shutdown or cancellation.
-                guard !isShuttingDown, !Task.isCancelled else {
-                    saveState = .idle
-                    return false
-                }
-            }
-            // Always apply the saved snapshot; draft edits do not undo a write.
-            store.providerURLString = values.urlString
-            store.model = values.model
-            store.partialPreviewEnabled = partialPreviewEnabled
-            currentAPIKey = effectiveKey
-            loadMessage = nil
-            let unchanged = generation == draftGeneration
-            if unchanged {
-                draftProviderURL = values.urlString
-                draftModel = values.model
-                draftPartialPreviewEnabled = partialPreviewEnabled
-                draftAPIKey = effectiveKey
-            }
-            saveState = unchanged ? .success : .idle
-            if unchanged {
-                saveSuccessOrder = nextFeedbackOrder()
-            }
-            return unchanged
-                && !isShuttingDown
-                && presentationGeneration == settingsPresentationGeneration
-        } catch {
-            failSave(error)
-            return false
-        }
-    }
-
-    func checkConnection() {
-        guard connectionTask == nil, canChangeAppliedSettings else {
-            return
-        }
-
-        let values: (url: URL, urlString: String, model: String)
-        do {
-            values = try validatedDraft()
-        } catch {
-            failConnection(error)
-            return
-        }
-
-        let key: String
-        do {
-            key = try validatedDraftAPIKey(for: values.url)
-        } catch {
-            failConnection(error)
-            return
-        }
-        let connectionDraft = currentConnectionDraft
-        let checkID = UUID()
-        activeConnectionCheckID = checkID
-        connectionState = .checking
-        connectionTask = Task { [weak self, connectionChecker] in
-            do {
-                try await connectionChecker.checkConnection(
-                    baseURL: values.url,
-                    model: values.model,
-                    apiKey: key
-                )
-                guard !Task.isCancelled else { return }
-                self?.finishConnectionCheck(
-                    id: checkID,
-                    draft: connectionDraft,
-                    with: .success
-                )
-            } catch {
-                guard !Task.isCancelled else { return }
-                self?.finishConnectionCheck(
-                    id: checkID,
-                    draft: connectionDraft,
-                    with: .failure(Self.userMessage(for: error))
-                )
-            }
-        }
-    }
-
-    func reset() async {
-        guard canChangeAppliedSettings else { return }
-        invalidateConnectionCheck()
-        invalidateCredentialLoad()
-        connectionState = .idle
-        showsAPIKey = false
-        let generation = draftGeneration
-        let keyGeneration = draftAPIKeyGeneration
-        let operation = CredentialWriteOperation()
-        activeWrite = operation
-        isSaving = true
-        defer { finishSaving() }
-        do {
-            try await credentials.deleteAPIKey(operation: operation)
-            store.reset()
-            currentAPIKey = ""
-            let unchanged = generation == draftGeneration
-            let keyUnchanged = keyGeneration == draftAPIKeyGeneration
-            if unchanged {
-                draftProviderURL = store.providerURLString
-                draftModel = store.model
-                draftPartialPreviewEnabled = store.partialPreviewEnabled
-            }
-            if keyUnchanged {
-                draftAPIKey = ""
-            }
-            loadMessage = nil
-            saveState = unchanged && keyUnchanged ? .success : .idle
-            if unchanged && keyUnchanged {
-                saveSuccessOrder = nextFeedbackOrder()
-            }
-        } catch {
-            failSave(error)
-        }
-    }
-
-    func discardDraftChanges() {
-        showsAPIKey = false
-        guard canChangeAppliedSettings else { return }
-        invalidateConnectionCheck()
-        connectionState = .idle
-        saveState = .idle
-        draftProviderURL = store.providerURLString
-        draftModel = store.model
-        draftPartialPreviewEnabled = store.partialPreviewEnabled
-        draftAPIKey = ""
-        reloadCredential()
-    }
-
-    func beginSettingsPresentation() {
-        settingsPresentationGeneration += 1
-        showsAPIKey = false
-    }
-
-    func endSettingsPresentation() {
-        settingsPresentationGeneration += 1
-        showsAPIKey = false
-    }
-
-    func hideAPIKey() {
-        showsAPIKey = false
-    }
-
-    func beginShutdown() {
-        isShuttingDown = true
-        invalidateCredentialLoad()
-        invalidateConnectionCheck()
-    }
-
-    /// Called after the owner's immediate shutdown barrier. A queued write has
-    /// not started and must not make exit wait behind an unrelated blocked read.
-    func flushStartedSave() async {
-        guard activeWrite?.hasStarted == true else { return }
-        await withCheckedContinuation { saveWaiters.append($0) }
-    }
-
-    private func finishSaving() {
-        activeWrite = nil
-        isSaving = false
-        let waiters = saveWaiters
-        saveWaiters.removeAll()
-        for waiter in waiters { waiter.resume() }
-    }
-
-    private func invalidateCredentialLoad() {
-        loadID = nil
-        loadTask?.cancel()
-        loadTask = nil
-    }
-
-    private func reloadCredential() {
-        invalidateCredentialLoad()
-        guard !isShuttingDown, let url = URL(string: store.providerURLString) else {
-            loadMessage = APIError.invalidURL.localizedDescription
-            loadMessageOrder = nextFeedbackOrder()
-            return
-        }
-        let keyGeneration = draftAPIKeyGeneration
-        let origin = try? ProviderOrigin(url: url)
-        let id = UUID()
-        loadID = id
-        loadTask = Task { [weak self, credentials] in
-            let outcome: Result<String, any Error>
-            do { outcome = .success(try await credentials.apiKey(for: url) ?? "") }
-            catch { outcome = .failure(error) }
-            guard let self, !Task.isCancelled, self.loadID == id else { return }
-            self.loadID = nil
-            self.loadTask = nil
-            switch outcome {
-            case let .success(key):
-                self.currentAPIKey = key
-                self.loadMessage = nil
-                // Unrelated draft edits keep this fresh key available; an
-                // explicit key edit (including clearing) or another origin does not.
-                if self.draftAPIKeyGeneration == keyGeneration,
-                   let origin, self.providerOrigin(for: self.draftProviderURL) == origin {
-                    self.draftAPIKey = key
-                    self.bindDraftKeyToCurrentOrigin()
-                }
-            case let .failure(error):
-                self.currentAPIKey = ""
-                self.loadMessage = Self.userMessage(for: error)
-                self.loadMessageOrder = self.nextFeedbackOrder()
-            }
-        }
-    }
-
-    func refreshLoginItemStatus() {
-        let status = loginItem.status
-        if loginItemStatus != status {
-            loginItemStatus = status
-        }
-        if loginItemMessage != nil,
-           let target = failedLoginItemTarget,
-           Self.loginItemStatus(status, satisfiesEnabled: target) {
-            loginItemMessage = nil
-            failedLoginItemTarget = nil
-        }
-    }
-
-    func setLoginItemEnabled(_ enabled: Bool) {
-        do {
-            try loginItem.setEnabled(enabled)
-            loginItemStatus = loginItem.status
-            loginItemMessage = nil
-            failedLoginItemTarget = nil
-        } catch {
-            loginItemStatus = loginItem.status
-            loginItemMessage = Self.userMessage(for: error)
-            loginItemMessageOrder = nextFeedbackOrder()
-            failedLoginItemTarget = enabled
-        }
-    }
-
-    func openLoginItemSettings() {
-        loginItem.openSystemSettings()
-        refreshLoginItemStatus()
-    }
-
-    private func validatedDraft() throws -> (url: URL, urlString: String, model: String) {
-        let urlString = draftProviderURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let values = try Self.validatedSettings(urlString: urlString, model: draftModel)
-        return (values.url, urlString, values.model)
-    }
-
-    private static func validatedSettings(
-        urlString: String,
-        model: String
-    ) throws -> (url: URL, model: String) {
-        let urlString = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: urlString) else {
-            throw APIError.invalidURL
-        }
-        return (url, try SubmissionValidator.model(baseURL: url, model: model))
-    }
-
-    private func validatedDraftAPIKey(for providerURL: URL) throws -> String {
-        let key = try APIKeyValidator.normalized(draftAPIKey)
-        guard !key.isEmpty else {
-            return key
-        }
-        guard draftAPIKeyOrigin == (try ProviderOrigin(url: providerURL)) else {
-            throw CredentialStoreError.providerOriginMismatch
-        }
-        return key
-    }
-
-    private func bindDraftKeyToCurrentOrigin() {
-        updateDraftKeyOrigin(previousKey: "")
-    }
-
-    private func updateDraftKeyOrigin(previousKey: String) {
-        guard !draftAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
-            draftAPIKeyOrigin = nil
-            return
-        }
-        guard previousKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || draftAPIKeyOrigin == nil
-        else {
-            return
-        }
-        draftAPIKeyOrigin = providerOrigin(for: draftProviderURL)
-    }
-
-    private func providerOrigin(for urlString: String) -> ProviderOrigin? {
-        guard let url = URL(
-            string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        ) else {
-            return nil
-        }
-        return try? ProviderOrigin(url: url)
-    }
-
-    private var currentConnectionDraft: ConnectionDraft {
-        ConnectionDraft(
-            providerURL: draftProviderURL.trimmingCharacters(in: .whitespacesAndNewlines),
-            model: draftModel.trimmingCharacters(in: .whitespacesAndNewlines),
-            apiKey: draftAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
-    }
-
-    private func draftDidChange() {
-        draftGeneration += 1
-        invalidateConnectionCheck()
-        connectionState = .idle
-        saveState = .idle
-    }
-
-    private func invalidateConnectionCheck() {
-        activeConnectionCheckID = nil
-        connectionTask?.cancel()
-        connectionTask = nil
-    }
-
-    private func finishConnectionCheck(
-        id: UUID,
-        draft: ConnectionDraft,
-        with state: ConnectionState
-    ) {
-        guard activeConnectionCheckID == id, currentConnectionDraft == draft else {
-            return
-        }
-
-        activeConnectionCheckID = nil
-        connectionTask = nil
-        connectionState = state
-        if case .failure = state {
-            connectionFailureOrder = nextFeedbackOrder()
-        }
-    }
-
-    private func failConnection(_ error: any Error) {
-        connectionState = .failure(Self.userMessage(for: error))
-        connectionFailureOrder = nextFeedbackOrder()
-    }
-
-    private func failSave(_ error: any Error) {
-        saveState = .failure(Self.userMessage(for: error))
-        saveFailureOrder = nextFeedbackOrder()
-    }
-
-    private func nextFeedbackOrder() -> Int {
-        feedbackOrder += 1
-        return feedbackOrder
-    }
-
-    private static func loginItemStatus(
-        _ status: LoginItemController.Status,
-        satisfiesEnabled enabled: Bool
-    ) -> Bool {
-        if enabled {
-            return status == .enabled || status == .requiresApproval
-        }
-        return status == .disabled
-    }
-
-    var feedback: Feedback? {
-        var latest: (order: Int, feedback: Feedback)?
-        func consider(_ order: Int, _ text: String, isError: Bool) {
-            if latest == nil || order > latest!.order {
-                latest = (order, Feedback(text: text, isError: isError))
-            }
-        }
-        if let message = loadMessage {
-            consider(loadMessageOrder, message, isError: true)
-        }
-        if let message = loginItemMessage {
-            consider(loginItemMessageOrder, message, isError: true)
-        }
-        if case let .failure(message) = connectionState {
-            consider(connectionFailureOrder, message, isError: true)
-        }
-        if case let .failure(message) = saveState {
-            consider(saveFailureOrder, message, isError: true)
-        } else if saveState == .success {
-            consider(saveSuccessOrder, "Настройки сохранены.", isError: false)
-        }
-        return latest?.feedback
-    }
-
-    private static func userMessage(for error: any Error) -> String {
-        if let apiError = error as? APIError,
-           let description = apiError.errorDescription {
-            return description
-        }
-        if let credentialError = error as? CredentialStoreError,
-           let description = credentialError.errorDescription {
-            return description
-        }
-        if let validationError = error as? SettingsValidationError,
-           let description = validationError.errorDescription {
-            return description
-        }
-        return "Не удалось выполнить действие. Попробуй ещё раз."
-    }
-}
-
-enum SettingsValidationError: LocalizedError {
-    case emptyModel
-
-    var errorDescription: String? {
-        "Укажи модель."
-    }
-}
 
 struct SettingsView: View {
     @Bindable var model: SettingsViewModel
@@ -657,24 +37,16 @@ struct SettingsView: View {
                         hint: "Ключ не записывается в настройки или журналы."
                     ) {
                         ZStack(alignment: .trailing) {
-                            Group {
-                                if model.showsAPIKey {
-                                    TextField("API-ключ", text: $model.draftAPIKey)
-                                } else {
-                                    SecureField("API-ключ", text: $model.draftAPIKey)
-                                }
-                            }
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12))
-                            .foregroundStyle(AppTheme.text)
-                            .padding(.leading, 9)
-                            .padding(.trailing, 38)
-                            .frame(height: 34)
-                            .background(AppTheme.raised, in: RoundedRectangle(cornerRadius: 8))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(AppTheme.line, lineWidth: 1)
-                            }
+                            styledTextField(
+                                Group {
+                                    if model.showsAPIKey {
+                                        TextField("API-ключ", text: $model.draftAPIKey)
+                                    } else {
+                                        SecureField("API-ключ", text: $model.draftAPIKey)
+                                    }
+                                },
+                                trailingPadding: 38
+                            )
                             .accessibilityLabel("API-ключ")
 
                             Button {
@@ -736,25 +108,26 @@ struct SettingsView: View {
         }
     }
 
+    private func cancelEditing() {
+        guard model.canChangeAppliedSettings else { return }
+        model.discardDraftChanges()
+        close(presentation)
+    }
+
     private var toolbar: some View {
         ScreenHeader(
             title: "Настройки",
             subtitle: "OpenAI-совместимый API",
             leading: {
-                Button {
-                    guard model.canChangeAppliedSettings else { return }
-                    model.discardDraftChanges()
-                    close(presentation)
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 14, weight: .medium))
-                        .frame(width: 30, height: 30)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(QuietIconButtonStyle())
+                HeaderIconButton(
+                    systemImage: "chevron.left",
+                    size: 14,
+                    weight: .medium,
+                    help: "Вернуться к тексту",
+                    accessibilityLabel: "Вернуться к тексту",
+                    action: cancelEditing
+                )
                 .disabled(!model.canChangeAppliedSettings)
-                .help("Вернуться к тексту")
-                .accessibilityLabel("Вернуться к тексту")
             }
         )
     }
@@ -780,12 +153,16 @@ struct SettingsView: View {
         .padding(.bottom, 12)
     }
 
-    private func styledTextField<Field: View>(_ field: Field) -> some View {
+    private func styledTextField<Field: View>(
+        _ field: Field,
+        trailingPadding: CGFloat = 9
+    ) -> some View {
         field
             .textFieldStyle(.plain)
             .font(.system(size: 12))
             .foregroundStyle(AppTheme.text)
-            .padding(.horizontal, 9)
+            .padding(.leading, 9)
+            .padding(.trailing, trailingPadding)
             .frame(height: 34)
             .background(AppTheme.raised, in: RoundedRectangle(cornerRadius: 8))
             .overlay {
@@ -852,16 +229,8 @@ struct SettingsView: View {
             }
         }
         .padding(.vertical, 2)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(AppTheme.text.opacity(0.08))
-                .frame(height: 1)
-        }
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(AppTheme.text.opacity(0.08))
-                .frame(height: 1)
-        }
+        .overlay(alignment: .top) { HairlineDivider() }
+        .overlay(alignment: .bottom) { HairlineDivider() }
         .padding(.bottom, 13)
     }
 
@@ -973,13 +342,9 @@ struct SettingsView: View {
 
             Spacer()
 
-            Button("Отмена") {
-                guard model.canChangeAppliedSettings else { return }
-                model.discardDraftChanges()
-                close(presentation)
-            }
-            .buttonStyle(SettingsSecondaryButtonStyle())
-            .disabled(!model.canChangeAppliedSettings)
+            Button("Отмена", action: cancelEditing)
+                .buttonStyle(SettingsSecondaryButtonStyle())
+                .disabled(!model.canChangeAppliedSettings)
 
             Button("Сохранить") {
                 Task { if await model.save() { close(presentation) } }
@@ -990,11 +355,7 @@ struct SettingsView: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 48)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(AppTheme.text.opacity(0.08))
-                .frame(height: 1)
-        }
+        .overlay(alignment: .top) { HairlineDivider() }
     }
 
     @ViewBuilder
@@ -1008,11 +369,7 @@ struct SettingsView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 7)
                 .background(AppTheme.window)
-                .overlay(alignment: .top) {
-                    Rectangle()
-                        .fill(AppTheme.text.opacity(0.08))
-                        .frame(height: 1)
-                }
+                .overlay(alignment: .top) { HairlineDivider() }
                 .accessibilityElement(children: .combine)
         }
     }

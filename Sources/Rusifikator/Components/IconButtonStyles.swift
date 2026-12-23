@@ -1,16 +1,32 @@
 import SwiftUI
 
-/// Геометрия кнопки, лежащей поверх текстовой поверхности.
 enum TextSurfaceAccessory {
     static let size: CGFloat = 30
     static let inset: CGFloat = 4
-    /// Очистка и копирование стоят рядом на одном экране, поэтому рисуются
-    /// одинаково: один кегль, один вес, обе иконки контурные.
     static let iconSize: CGFloat = 13
+    static let veilOverhang: CGFloat = 6
+
+    static func button(isEnabled: Bool) -> TextAccessoryButton {
+        TextAccessoryButton(
+            size: CGSize(width: size, height: size),
+            inset: inset,
+            isEnabled: isEnabled
+        )
+    }
 }
 
-/// Общий отклик всех кнопок-иконок: под курсором проступает мягкая плашка,
-/// нажатие делает её плотнее. Формы в покое нет ни у одной из них.
+extension View {
+    func textSurfaceChrome() -> some View {
+        self
+            .background(AppTheme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(AppTheme.line, lineWidth: 1)
+            }
+    }
+}
+
 private struct IconButtonHighlight: View {
     let isHovering: Bool
     let isPressed: Bool
@@ -28,7 +44,6 @@ private struct IconButtonHighlight: View {
     }
 }
 
-/// Служебная кнопка-иконка без собственной поверхности.
 struct QuietIconButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         StyleBody(configuration: configuration)
@@ -59,14 +74,7 @@ struct QuietIconButtonStyle: ButtonStyle {
     }
 }
 
-/// Кнопка-иконка, которая лежит поверх прокручиваемого текста.
-///
-/// Собственной поверхности у кнопки нет: текст под ней гасится пятном цвета
-/// самой поверхности, поэтому у пятна нет ни рамки, ни границы, о которую
-/// обрывалась бы строка. Отклик на наведение и нажатие — тот же, что у кнопок
-/// в шапке.
 struct FloatingIconButtonStyle: ButtonStyle {
-    /// Цвет поверхности под кнопкой: пятно рисуется им же.
     let surface: Color
 
     func makeBody(configuration: Configuration) -> some View {
@@ -90,10 +98,8 @@ struct FloatingIconButtonStyle: ButtonStyle {
                     )
                 }
                 .background {
-                    // Пятно шире самой кнопки: край растворяется, поэтому
-                    // плотная середина должна перекрывать иконку с запасом.
                     TextSurfaceVeil(surface: surface)
-                        .padding(-6)
+                        .padding(-TextSurfaceAccessory.veilOverhang)
                 }
                 .pointerStyle(isEnabled ? .link : nil)
                 .onHover { isHovering = $0 }

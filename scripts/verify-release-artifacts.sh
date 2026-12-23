@@ -1,9 +1,5 @@
 #!/bin/zsh
 
-# Checks that local or downloaded release artifacts describe the intended version, are
-# reachable only over HTTPS, carry a verifiable signature and contain no
-# signing key material.
-
 set -euo pipefail
 
 source "${0:A:h}/release-metadata.sh"
@@ -29,7 +25,6 @@ text_artifacts=("$appcast_path" "$checksums_path")
 if [[ -f "$release_notes_path" ]]; then
   text_artifacts+=("$release_notes_path")
 elif (( $# == 0 )); then
-  # The published attachment set has three files; local preparation also needs notes.
   fail "Release notes are missing: $release_notes_path"
 fi
 
@@ -91,8 +86,6 @@ def check_https(link):
         reject(f"Update metadata link is not HTTPS: {link}")
 
 
-# XML namespace declarations are not attributes or link text here, so the
-# Sparkle namespace URI is not mistaken for a plain HTTP link.
 for element in root.iter():
     for name, value in element.attrib.items():
         local_name = name.rsplit("}", 1)[-1]
@@ -223,7 +216,6 @@ PY
 # A private EdDSA key is 32 bytes (new format) or 96 bytes (old format) when
 # base64-decoded and must never leave the Keychain. The public key, signature
 # and hexadecimal checksums are expected and allowed.
-command -v python3 >/dev/null 2>&1 || fail "Secret scanner is missing: python3"
 for artifact in "${text_artifacts[@]}"; do
   if ! scan_text_artifact "$artifact"; then
     fail "Unexpected secret-looking value in $artifact"

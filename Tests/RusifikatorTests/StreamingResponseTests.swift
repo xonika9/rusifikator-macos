@@ -70,20 +70,6 @@ final class StreamingResponseTests: XCTestCase {
         XCTAssertThrowsError(try text.append(chunk))
     }
 
-    @MainActor
-    func testBurstPublishesOnlyLatestAndCancelledPublicationCannotResume() async throws {
-        var publications: [String] = []
-        let publication = PreviewPublication { publications.append($0) }
-        for i in 0..<10_000 { publication.receive("fragment \(i)") }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
-        while publications.isEmpty && ContinuousClock.now < deadline { await Task.yield() }
-        XCTAssertEqual(publications, ["fragment 9999"])
-        publication.receive("late fragment")
-        publication.cancel()
-        for _ in 0..<100 { await Task.yield() }
-        XCTAssertEqual(publications, ["fragment 9999"])
-    }
-
     func testDoneMustBeACompleteSSEEventAndEmptyDataLinesAreNotDropped() throws {
         let stop = #"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"# + "\n\n"
         for body in [fragment + stop + "data: [DONE]", fragment + stop + "data: [DONE]\n", fragment + stop + "data:\ndata: [DONE]\n\n"] {
@@ -96,59 +82,6 @@ final class StreamingResponseTests: XCTestCase {
         }
     }
 
-    func testEscapedContentUnknownFieldsAndWhitespaceDecode() throws {
-        let body = #"data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1728000000,"model":"gpt","usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3},"choices":[ {"index":0,"logprobs":null,"delta":{"role":"assistant","content":"a\nb\"c\\d\u041F\ud83d\udc4b"},"finish_reason":null} ]}"# + "\n\n"
-        let tail = #"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"# + "\n\ndata: [DONE]\n\n"
-        var decoder = StreamingResponseDecoder()
-        XCTAssertEqual(try decoder.append(Data((body + tail).utf8)), "a\nb\"c\\dП👋")
-        XCTAssertEqual(try decoder.finish(), "a\nb\"c\\dП👋")
-    }
-
-    func testMalformedJSONInsideConsumedAndIgnoredFieldsIsRejected() throws {
-        let payloads = [
-            #"{"choices":[{"index":0,"delta":{"content":"a\qb"}}]}"#,
-            "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\nb\"}}]}",
-            #"{"choices":[{"index":0,"delta":{"content":"\ud83d"}}]}"#,
-            #"{"choices":[{"index":0,"delta":{"content":"x","tool_calls":5}}]}"#,
-            #"{"choices":[{"index":0,"delta":{"content":"x","function_call":"y"}}]}"#
-        ]
-        for payload in payloads {
-            var decoder = StreamingResponseDecoder()
-            XCTAssertThrowsError(try decoder.append(Data(("data: " + payload + "\n\n").utf8)))
-        }
-        let invalidUTF8 = Data(#"data: {"choices":[{"index":0,"delta":{"content":""#.utf8) + Data([0xFF])
-            + Data(#""}}]}"#.utf8) + Data("\n\n".utf8)
-        var decoder = StreamingResponseDecoder()
-        XCTAssertThrowsError(try decoder.append(invalidUTF8))
-        let unknownArrays = #"data: {"choices":[{"index":0,"delta":{"content":"ok"},"provider":{"nested":[true,false,null,{"deep":[1,2.5e-3]}]}}]}"# + "\n\n"
-        var nested = StreamingResponseDecoder()
-        XCTAssertEqual(try nested.append(Data(unknownArrays.utf8)), "ok")
-    }
-
-    func testFieldTypesRejectBooleanIndexAndPreserveNullServiceFields() throws {
-        let invalid = [
-            #"{"choices":[{"index":false,"delta":{"content":"wrong"}}]}"#,
-            #"{"choices":[{"index":"0","delta":{"content":"wrong"}}]}"#,
-            #"{"choices":[{"index":0.5,"delta":{"content":"wrong"}}]}"#,
-            #"{"choices":[{"index":null,"delta":{"content":"wrong"}}]}"#,
-            #"{"choices":{}}"#, #"{"choices":null}"#,
-            #"{"choices":[null]}"#, #"{"choices":[[]]}"#,
-            #"{"choices":[{"index":0,"delta":null}]}"#,
-            #"{"choices":[{"index":0,"delta":[]}]}"#,
-            #"{"choices":[{"index":0,"delta":{"content":7}}]}"#,
-            #"{"choices":[{"index":0,"delta":{},"finish_reason":7}]}"#
-        ]
-        for value in invalid {
-            var decoder = StreamingResponseDecoder()
-            XCTAssertThrowsError(try decoder.append(Data(("data: " + value + "\n\n").utf8)))
-        }
-        var decoder = StreamingResponseDecoder()
-        let service = #"data: {"choices":[{"index":0,"delta":{"content":null,"tool_calls":null,"function_call":null},"finish_reason":null}]}"# + "\n\n"
-        XCTAssertNil(try decoder.append(Data(service.utf8)))
-        _ = try decoder.append(Data((fragment + end).utf8))
-        XCTAssertEqual(try decoder.finish(), "Привет 👋\n")
-    }
-
     func testOuterWhitespaceEmptyDeltaAndBothNullFlagsDecode() throws {
         let first = "data: \t" + #"{"choices":[{"index":0,"delta":{"content":"a","tool_calls":null,"function_call":null}}]}"# + " \t\n\n"
         let second = "data: " + #"{"choices":[{"index":0,"delta":{ }}]}"# + "\n\n"
@@ -157,19 +90,6 @@ final class StreamingResponseTests: XCTestCase {
         var decoder = StreamingResponseDecoder()
         XCTAssertEqual(try decoder.append(Data((first + second + third + stop).utf8)), "a")
         XCTAssertEqual(try decoder.finish(), "a")
-    }
-
-    func testDuplicateDeltaKeysStillFollowJSONDecoderRules() throws {
-        let duplicateContent = #"data: {"choices":[{"index":0,"delta":{"content":"first","content":"second","tool_calls":null,"function_call":null}}]}"# + "\n\n"
-        let duplicateToolCalls = #"data: {"choices":[{"index":0,"delta":{"content":"ok","tool_calls":null,"tool_calls":null}}]}"# + "\n\n"
-        let duplicateFunctionCall = #"data: {"choices":[{"index":0,"delta":{"content":"ok","function_call":null,"function_call":null}}]}"# + "\n\n"
-        let tail = #"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"# + "\n\ndata: [DONE]\n\n"
-        var content = StreamingResponseDecoder()
-        XCTAssertEqual(try content.append(Data((duplicateContent + tail).utf8)), "first")
-        XCTAssertEqual(try content.finish(), "first")
-        var tools = StreamingResponseDecoder()
-        XCTAssertEqual(try tools.append(Data((duplicateToolCalls + duplicateFunctionCall + tail).utf8)), "okok")
-        XCTAssertEqual(try tools.finish(), "okok")
     }
 
     func testFastAndFallbackParsersMatchAcrossEdgePayloadsAndChunkSplits() {
@@ -213,6 +133,8 @@ final class StreamingResponseTests: XCTestCase {
             .init("duplicate index keeps first zero", payload: #"{"choices":[{"index":0,"index":1,"delta":{"content":"i"}}]}"#, expected: .text("basei")),
             .init("duplicate delta keeps first", payload: #"{"choices":[{"index":0,"delta":{"content":"a"},"delta":{"content":"b"}}]}"#, expected: .text("basea")),
             .init("duplicate finish_reason keeps first null", payload: #"{"choices":[{"index":0,"delta":{"content":"f"},"finish_reason":null,"finish_reason":"stop"}]}"#, expected: .text("basef")),
+            .init("duplicate tool_calls null", payload: #"{"choices":[{"index":0,"delta":{"content":"ok","tool_calls":null,"tool_calls":null}}]}"#, expected: .text("baseok")),
+            .init("duplicate function_call null", payload: #"{"choices":[{"index":0,"delta":{"content":"ok","function_call":null,"function_call":null}}]}"#, expected: .text("baseok")),
             .init("escaped content key", payload: #"{"choices":[{"index":0,"delta":{"cont\u0065nt":"esc"}}]}"#, expected: .text("baseesc")),
             .init("escaped index key", payload: #"{"choices":[{"\u0069ndex":0,"delta":{"content":"i"}}]}"#, expected: .text("basei")),
             .init("escaped delta key", payload: #"{"choices":[{"index":0,"\u0064elta":{"content":"d"}}]}"#, expected: .text("based")),

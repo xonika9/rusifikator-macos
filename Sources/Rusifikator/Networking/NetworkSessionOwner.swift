@@ -1,14 +1,11 @@
 import Foundation
 
-/// Owns at most four ephemeral sessions. Request delegates own their own data,
-/// credentials and cancellation; a session is never invalidated by one request.
 final class NetworkSessionOwner: @unchecked Sendable {
     fileprivate struct Key: Hashable {
         let origin: String
         let timeout: TimeInterval
     }
 
-    /// A retiring session keeps its slot until Foundation confirms invalidation.
     private final class SessionDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
         private weak var owner: NetworkSessionOwner?
         private let key: Key
@@ -91,7 +88,7 @@ final class NetworkSessionOwner: @unchecked Sendable {
                     guard !isClosing, !Task.isCancelled else {
                         return .failure(APIError.cancelled)
                     }
-                    if let lease = admit(key, retired: &retired) {
+                    if let lease = admitWhileLocked(key, retired: &retired) {
                         return .success(lease)
                     }
                     admissions.append(Admission(id: id, key: key, continuation: continuation))
@@ -105,8 +102,6 @@ final class NetworkSessionOwner: @unchecked Sendable {
         }
     }
 
-    /// Prevents new work immediately, cancels active tasks, then waits for their
-    /// task and invalidation callbacks to release every live session slot.
     func close() {
         let resources = lock.withLock { () -> ([URLSession], [Admission], [CheckedContinuation<Void, Never>]) in
             isClosing = true
@@ -114,7 +109,7 @@ final class NetworkSessionOwner: @unchecked Sendable {
             for key in entries.keys { entries[key]!.isRetiring = true }
             let waiting = admissions
             admissions.removeAll()
-            let drains = takeDrainsIfEmpty()
+            let drains = takeDrainsIfEmptyWhileLocked()
             return (sessions, waiting, drains)
         }
         resources.0.forEach { $0.invalidateAndCancel() }
@@ -133,8 +128,7 @@ final class NetworkSessionOwner: @unchecked Sendable {
         }
     }
 
-    // Called only with the owner lock held. No callbacks execute under the lock.
-    private func admit(_ key: Key, retired: inout URLSession?) -> Lease? {
+    private func admitWhileLocked(_ key: Key, retired: inout URLSession?) -> Lease? {
         if entries[key]?.isRetiring == true { return nil }
         if entries[key] == nil {
             if entries.count == 4 {
@@ -186,7 +180,7 @@ final class NetworkSessionOwner: @unchecked Sendable {
             guard var entry = entries[key], entry.session === session, entry.active > 0 else { return ([], []) }
             entry.active -= 1
             entries[key] = entry
-            return admitPending()
+            return admitPendingWhileLocked()
         }
         perform(work)
     }
@@ -195,21 +189,20 @@ final class NetworkSessionOwner: @unchecked Sendable {
         let resources = lock.withLock { () -> (([URLSession], [(Admission, Lease)]), [CheckedContinuation<Void, Never>]) in
             guard entries[key]?.session === session else { return (([], []), []) }
             entries.removeValue(forKey: key)
-            return (admitPending(), takeDrainsIfEmpty())
+            return (admitPendingWhileLocked(), takeDrainsIfEmptyWhileLocked())
         }
         perform(resources.0)
         resources.1.forEach { $0.resume() }
     }
 
-    // Caller holds the lock. Retiring entries still consume their live slot.
-    private func admitPending() -> ([URLSession], [(Admission, Lease)]) {
+    private func admitPendingWhileLocked() -> ([URLSession], [(Admission, Lease)]) {
         guard !isClosing else { return ([], []) }
         var resumed: [(Admission, Lease)] = []
         var retired: [URLSession] = []
         var pending: [Admission] = []
         for admission in admissions {
             var old: URLSession?
-            if let lease = admit(admission.key, retired: &old) {
+            if let lease = admitWhileLocked(admission.key, retired: &old) {
                 resumed.append((admission, lease))
             } else {
                 pending.append(admission)
@@ -225,7 +218,7 @@ final class NetworkSessionOwner: @unchecked Sendable {
         work.1.forEach { $0.0.continuation.resume(returning: $0.1) }
     }
 
-    private func takeDrainsIfEmpty() -> [CheckedContinuation<Void, Never>] {
+    private func takeDrainsIfEmptyWhileLocked() -> [CheckedContinuation<Void, Never>] {
         guard entries.isEmpty else { return [] }
         let drains = drainContinuations
         drainContinuations.removeAll()

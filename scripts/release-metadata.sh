@@ -1,17 +1,12 @@
 #!/bin/zsh
 
-# Shared release facts. Sourced by the other release scripts so the canonical
-# version, the update channel and the tool paths are defined in one place.
-
 set -euo pipefail
 
 release_repo_root=${0:A:h:h}
 plist_buddy=/usr/libexec/PlistBuddy
 info_plist_path="$release_repo_root/Sources/Rusifikator/Resources/Rusifikator-Info.plist"
 
-# Version the owner sees. Equal to the canonical version.
 display_version=$("$plist_buddy" -c "Print :CFBundleShortVersionString" "$info_plist_path")
-# Calendar version YY.M.D.N the update channel compares, for example 26.11.22.1.
 canonical_version=$("$plist_buddy" -c "Print :CFBundleVersion" "$info_plist_path")
 release_tag="v$canonical_version"
 
@@ -53,9 +48,6 @@ require_calendar_version() {
   }
 }
 
-# Prints the release notes for the current calendar version. The heading is
-# matched literally as a whole line, must appear exactly once and must carry
-# the date encoded in the version. The section ends at the next level-2 heading.
 extract_release_notes() {
   local changelog_path="$release_repo_root/CHANGELOG.md"
   [[ -f "$changelog_path" ]] || {
@@ -75,15 +67,11 @@ extract_release_notes() {
       }
     }
     END {
-      if (count == 0) {
-        printf "CHANGELOG.md has no section '\''%s'\''\n", heading > "/dev/stderr"
-        exit 1
-      }
       if (count > 1) {
         printf "CHANGELOG.md has duplicate sections for %s\n", version > "/dev/stderr"
         exit 1
       }
-      if (lines[start] != heading) {
+      if (count == 0 || lines[start] != heading) {
         printf "CHANGELOG.md has no section '\''%s'\''\n", heading > "/dev/stderr"
         exit 1
       }

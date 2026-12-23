@@ -23,8 +23,8 @@ final class PopoverCoordinator {
 
     var page: Page = .editor {
         didSet {
-            let wasSettings = Self.isSettings(oldValue)
-            if Self.isSettings(page) {
+            let wasSettings = oldValue == .settings
+            if page == .settings {
                 if settingsPresentation == nil || !wasSettings {
                     settingsPresentation = SettingsPresentation(id: UUID())
                     onSettingsPresentationBegan?()
@@ -36,29 +36,24 @@ final class PopoverCoordinator {
     }
 
     func endSettingsPresentation() {
-        guard settingsPresentation != nil || Self.isSettings(page) else { return }
+        guard settingsPresentation != nil || page == .settings else { return }
         settingsPresentation = nil
         onSettingsPresentationEnded?()
     }
 
     @discardableResult
     func closeSettings(_ presentation: SettingsPresentation) -> Bool {
-        guard Self.isSettings(page), settingsPresentation == presentation else {
+        guard page == .settings, settingsPresentation == presentation else {
             return false
         }
         page = .editor
         return true
     }
-
-    private static func isSettings(_ page: Page) -> Bool {
-        if case .settings = page { return true }
-        return false
-    }
 }
 
 struct PopoverRootView: View {
     let coordinator: PopoverCoordinator
-    @Bindable var editor: EditorViewModel
+    let editor: EditorViewModel
     let history: HistoryStore
     let settings: SettingsViewModel
     let updates: UpdateViewModel
@@ -107,10 +102,6 @@ struct PopoverRootView: View {
                 }
             }
         }
-        // Экраны с содержимым фиксированной высоты не дотягиваются до нижнего
-        // края окна. Без верхнего выравнивания SwiftUI центрирует такой экран,
-        // и панель уезжает вниз на пару точек — на переходах это читается как
-        // прыгающая высота шапки.
         .frame(
             width: PopoverLayout.width,
             height: PopoverLayout.height,

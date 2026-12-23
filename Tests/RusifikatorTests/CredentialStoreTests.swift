@@ -59,17 +59,9 @@ final class CredentialStoreTests: XCTestCase {
         XCTAssertEqual(try store.apiKey(for: changedPathURL), "same-origin-secret")
     }
 
-    func testNonHTTPSProviderIsRejectedWithoutExposingSecret() throws {
-        let providerURL = try XCTUnwrap(URL(string: "http://liteapi.gotacat.dev/"))
-
-        XCTAssertThrowsError(try store.saveAPIKey("private-value", for: providerURL)) { error in
-            XCTAssertEqual(error as? CredentialStoreError, .invalidProviderOrigin)
-            XCTAssertFalse(error.localizedDescription.contains("private-value"))
-        }
-    }
-
     func testInvalidProviderOriginsAreRejectedWithoutExposingSecret() throws {
         let invalidURLs = [
+            "http://liteapi.gotacat.dev/",
             "https://example.com:0/v1",
             "https://example.com:65536/v1",
             "https://example.com:999999999999999999999/v1",

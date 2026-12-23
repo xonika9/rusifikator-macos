@@ -2,9 +2,6 @@ import AppKit
 import Foundation
 import Sparkle
 
-/// Bridges Sparkle to the application. Sparkle owns the download, the
-/// authenticity check and the installation; this type only starts checks and
-/// translates Sparkle's reports into the states shown in settings.
 @MainActor
 final class SparkleUpdaterService: UpdateStarting {
     private let controller: SPUStandardUpdaterController
@@ -40,16 +37,11 @@ final class SparkleUpdaterService: UpdateStarting {
     }
 
     func checkForUpdates() {
-        // A menu-bar application has no window to show the update panel over,
-        // so it has to come forward on its own.
         NSApplication.shared.activate()
         controller.updater.checkForUpdates()
     }
 }
 
-/// Sparkle reports progress through Objective-C delegate protocols. This type
-/// receives those callbacks and reduces them to the small set of outcomes the
-/// settings screen understands.
 @MainActor
 private final class SparkleDelegateBridge: NSObject, SPUUpdaterDelegate,
     SPUStandardUserDriverDelegate
@@ -61,8 +53,6 @@ private final class SparkleDelegateBridge: NSObject, SPUUpdaterDelegate,
         super.init()
     }
 
-    // Scheduled background checks must not steal focus from whatever the owner
-    // is doing; only an explicitly requested check opens a window immediately.
     nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {

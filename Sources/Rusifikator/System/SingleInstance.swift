@@ -1,9 +1,6 @@
 import Darwin
 import Foundation
 
-/// Whole-file advisory lock used to claim the right to be the running copy of
-/// the application. The kernel drops the lock when the owning process dies, so
-/// a crash never leaves a stale claim that has to be cleaned up by hand.
 final class InstanceLock {
     enum Failure: Error, Equatable {
         case unavailableLockFile
@@ -36,10 +33,6 @@ final class InstanceLock {
         descriptor >= 0
     }
 
-    /// Returns `true` when this lock now owns the file, `false` when another
-    /// live owner already holds it. The check and the claim happen in a single
-    /// kernel operation, so two copies starting at the same moment cannot both
-    /// succeed.
     func acquire() throws -> Bool {
         guard descriptor < 0 else {
             return true
@@ -91,11 +84,6 @@ final class InstanceLock {
     }
 }
 
-/// Identity of the application for single-instance purposes. It is derived from
-/// the bundle identifier rather than the process name or the path on disk, so
-/// two copies of the same application started from different folders still
-/// recognise each other, and an unrelated process that happens to share a name
-/// does not.
 enum InstanceIdentity {
     static let fallbackBundleIdentifier = "dev.gotacat.Rusifikator"
 
@@ -107,13 +95,7 @@ enum InstanceIdentity {
         bundleIdentifier: String,
         fileManager: FileManager = .default
     ) -> URL {
-        let applicationSupport = fileManager.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? fileManager.temporaryDirectory
-
-        return applicationSupport
-            .appendingPathComponent("Rusifikator", isDirectory: true)
+        AppStorageDirectory.url(fileManager: fileManager)
             .appendingPathComponent("\(bundleIdentifier).instance.lock")
     }
 
@@ -124,9 +106,6 @@ enum InstanceIdentity {
     }
 }
 
-/// Message channel between a copy that is starting up and the copy that is
-/// already running. Extracted as a protocol so the decision logic can be
-/// exercised without touching the real per-session notification bus.
 protocol InstanceActivationChannel: AnyObject {
     func observeActivationRequests(_ handler: @escaping @Sendable () -> Void)
     func postActivationRequest()
@@ -171,17 +150,11 @@ final class DistributedActivationChannel: InstanceActivationChannel {
     }
 }
 
-/// Decides whether this copy of the application may continue starting up.
 @MainActor
 final class SingleInstanceGate {
     enum Claim: Equatable {
-        /// This copy owns the session and must finish starting up.
         case primary
-        /// Another copy owns the session; this one has asked it to come
-        /// forward and must exit before it creates any working components.
         case secondary
-        /// The lock could not be used at all; this copy must exit with an
-        /// error without touching the notification channel or another path.
         case failed
     }
 
@@ -202,9 +175,6 @@ final class SingleInstanceGate {
     private(set) var claim: Claim?
     private var pendingActivationRequest = false
 
-    /// Called on the running copy when another copy asks it to come forward.
-    /// A request that arrives before a handler is attached is remembered and
-    /// delivered once, so a secondary copy starting during launch is not lost.
     var onActivationRequest: (() -> Void)? {
         didSet {
             guard let handler = onActivationRequest,
@@ -232,12 +202,7 @@ final class SingleInstanceGate {
         lock: InstanceLock,
         channel: any InstanceActivationChannel,
         sleep: @escaping @Sendable (Duration) -> Void = { duration in
-            let nanoseconds = duration.components.seconds * 1_000_000_000
-                + duration.components.attoseconds / 1_000_000_000
-            var request = timespec(
-                tv_sec: Int(nanoseconds / 1_000_000_000),
-                tv_nsec: Int(nanoseconds % 1_000_000_000)
-            )
+            var request = timespec(duration)
             nanosleep(&request, nil)
         }
     ) {
@@ -246,8 +211,6 @@ final class SingleInstanceGate {
         self.sleep = sleep
     }
 
-    /// Claims the session. On `.secondary` the caller must terminate without
-    /// creating a status item, observers or network clients.
     @discardableResult
     func claimSession() -> Claim {
         if let claim {

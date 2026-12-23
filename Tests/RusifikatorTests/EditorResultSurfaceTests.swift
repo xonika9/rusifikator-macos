@@ -9,13 +9,13 @@ final class EditorResultSurfaceTests: XCTestCase {
         _ = NSApplication.shared
         let api = ResultSurfaceAPI()
         let credentials = ResultSurfaceCredentials()
-        let clipboard = ResultSurfaceClipboard()
-        let history = HistoryStore(persistence: ResultSurfaceHistory())
+        let clipboard = RecordingClipboard()
+        let history = HistoryStore(persistence: EmptyHistoryPersistence())
         let defaultsName = "rusifikator-result-surface-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         let settings = SettingsViewModel(
             store: SettingsStore(defaults: defaults), credentials: credentials,
-            loginItem: LoginItemController(service: ResultSurfaceLoginItem())
+            loginItem: LoginItemController(service: UnavailableLoginItemService())
         )
         let editor = EditorViewModel(apiClient: api, credentials: credentials, clipboard: clipboard, history: history)
         let host = NSHostingView(rootView: EditorView(
@@ -37,10 +37,7 @@ final class EditorResultSurfaceTests: XCTestCase {
         let body = (1...60).map { "Синтетическая строка \($0) для проверки результата." }.joined(separator: "\n")
         editor.source = "Вымышленный исходник"
         editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture", partialPreviewEnabled: true)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while !(await api.isWaiting) && ContinuousClock.now < deadline { await Task.yield() }
-        let waiting = await api.isWaiting
-        XCTAssertTrue(waiting)
+        await waitForRequest(api)
         let readsAfterSubmit = await credentials.readCount()
         XCTAssertEqual(readsAfterSubmit, 1)
         await api.preview(body)
@@ -81,12 +78,12 @@ final class EditorResultSurfaceTests: XCTestCase {
     func testEditorTextPlaceholderCaretAndSelectionMeetContrastInBothAppearances() async throws {
         _ = NSApplication.shared
         let credentials = ResultSurfaceCredentials()
-        let history = HistoryStore(persistence: ResultSurfaceHistory())
+        let history = HistoryStore(persistence: EmptyHistoryPersistence())
         let defaultsName = "rusifikator-appearance-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         let settings = SettingsViewModel(
             store: SettingsStore(defaults: defaults), credentials: credentials,
-            loginItem: LoginItemController(service: ResultSurfaceLoginItem())
+            loginItem: LoginItemController(service: UnavailableLoginItemService())
         )
         await history.waitForInitialLoad()
         await settings.waitForInitialLoad()
@@ -164,13 +161,13 @@ final class EditorResultSurfaceTests: XCTestCase {
         _ = NSApplication.shared
         let api = ResultSurfaceAPI()
         let credentials = ResultSurfaceCredentials()
-        let clipboard = ResultSurfaceClipboard()
-        let history = HistoryStore(persistence: ResultSurfaceHistory())
+        let clipboard = RecordingClipboard()
+        let history = HistoryStore(persistence: EmptyHistoryPersistence())
         let defaultsName = "rusifikator-editor-geometry-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         let settings = SettingsViewModel(
             store: SettingsStore(defaults: defaults), credentials: credentials,
-            loginItem: LoginItemController(service: ResultSurfaceLoginItem())
+            loginItem: LoginItemController(service: UnavailableLoginItemService())
         )
         let editor = EditorViewModel(apiClient: api, credentials: credentials, clipboard: clipboard, history: history)
         let host = NSHostingView(rootView: EditorView(
@@ -219,8 +216,6 @@ final class EditorResultSurfaceTests: XCTestCase {
             XCTAssertTrue(container.accessoryCursor === cursor, file: file, line: line)
         }
 
-        // Empty editor: the clear-button slot and scroll padding already exist,
-        // but the button is inactive and does not promise a click.
         XCTAssertEqual(editor.state, .empty)
         try verifyStableGeometry(cursor: .arrow, enabled: false)
         XCTAssertFalse(EditorView.primaryActionIsEnabled(
@@ -229,7 +224,6 @@ final class EditorResultSurfaceTests: XCTestCase {
             canChangeAppliedSettings: settings.canChangeAppliedSettings
         ))
 
-        // Typing enables both the primary action and the clear button.
         editor.source = "Вымышленный исходник"
         try await waitUntil(in: host) { container.trailingAccessoryButton?.isEnabled == true }
         XCTAssertEqual(editor.state, .ready)
@@ -240,12 +234,8 @@ final class EditorResultSurfaceTests: XCTestCase {
             canChangeAppliedSettings: settings.canChangeAppliedSettings
         ))
 
-        // Loading hides clear without moving its slot or scroll inset; cancel stays available.
         editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture")
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while !(await api.isWaiting) && ContinuousClock.now < deadline { await Task.yield() }
-        let waiting = await api.isWaiting
-        XCTAssertTrue(waiting)
+        await waitForRequest(api)
         try await waitUntil(in: host) { editor.state == .loading && container.trailingAccessoryButton?.isEnabled == false }
         XCTAssertTrue(editor.canCancel)
         try verifyStableGeometry(cursor: .arrow, enabled: false)
@@ -255,12 +245,10 @@ final class EditorResultSurfaceTests: XCTestCase {
             canChangeAppliedSettings: settings.canChangeAppliedSettings
         ))
 
-        // Cancelling restores the original text and re-enables clear in the same slot.
         editor.cancel()
         try await waitUntil(in: host) { editor.state == .cancelled && container.trailingAccessoryButton?.isEnabled == true }
         try verifyStableGeometry(cursor: .pointingHand, enabled: true)
 
-        // Clearing returns to the empty state without changing the layout.
         editor.clear()
         try await waitUntil(in: host) { editor.state == .empty && editor.source.isEmpty && container.trailingAccessoryButton?.isEnabled == false }
         try verifyStableGeometry(cursor: .arrow, enabled: false)
@@ -393,11 +381,11 @@ final class EditorResultSurfaceTests: XCTestCase {
         _ = NSApplication.shared
         let api = ResultSurfaceAPI()
         let credentials = ResultSurfaceSaveCredentials()
-        let history = HistoryStore(persistence: ResultSurfaceHistory())
+        let history = HistoryStore(persistence: EmptyHistoryPersistence())
         let editor = EditorViewModel(
             apiClient: api,
             credentials: ResultSurfaceCredentials(),
-            clipboard: ResultSurfaceClipboard(),
+            clipboard: RecordingClipboard(),
             history: history
         )
         let defaultsName = "rusifikator-settings-save-state-\(UUID().uuidString)"
@@ -405,7 +393,7 @@ final class EditorResultSurfaceTests: XCTestCase {
         let settings = SettingsViewModel(
             store: SettingsStore(defaults: defaults),
             credentials: credentials,
-            loginItem: LoginItemController(service: ResultSurfaceLoginItem())
+            loginItem: LoginItemController(service: UnavailableLoginItemService())
         )
         defer {
             editor.cancel()
@@ -432,10 +420,7 @@ final class EditorResultSurfaceTests: XCTestCase {
         ), "Saving settings must disable a submit that cannot be cancelled")
 
         editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture")
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while !(await api.isWaiting) && ContinuousClock.now < deadline { await Task.yield() }
-        let waiting = await api.isWaiting
-        XCTAssertTrue(waiting)
+        await waitForRequest(api)
         XCTAssertTrue(editor.canCancel)
         XCTAssertTrue(EditorView.primaryActionIsEnabled(
             canSubmit: editor.canSubmit,
@@ -472,13 +457,13 @@ final class EditorResultSurfaceTests: XCTestCase {
         _ = NSApplication.shared
         let api = ResultSurfaceAPI()
         let credentials = ResultSurfaceCredentials()
-        let clipboard = ResultSurfaceClipboard()
-        let history = HistoryStore(persistence: ResultSurfaceHistory())
+        let clipboard = RecordingClipboard()
+        let history = HistoryStore(persistence: EmptyHistoryPersistence())
         let defaultsName = "rusifikator-result-transition-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         let settings = SettingsViewModel(
             store: SettingsStore(defaults: defaults), credentials: credentials,
-            loginItem: LoginItemController(service: ResultSurfaceLoginItem())
+            loginItem: LoginItemController(service: UnavailableLoginItemService())
         )
         let editor = EditorViewModel(apiClient: api, credentials: credentials, clipboard: clipboard, history: history)
         let host = NSHostingView(rootView: EditorView(
@@ -497,14 +482,10 @@ final class EditorResultSurfaceTests: XCTestCase {
         await history.waitForInitialLoad()
         await settings.waitForInitialLoad()
 
-        // A completed result is selectable and can take first responder.
         let firstResult = "Первый готовый результат."
         editor.source = "Первый исходник"
         editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture")
-        let firstDeadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while !(await api.isWaiting) && ContinuousClock.now < firstDeadline { await Task.yield() }
-        let firstWaiting = await api.isWaiting
-        XCTAssertTrue(firstWaiting)
+        await waitForRequest(api)
         await api.finish(firstResult)
         try await waitUntil(in: host) { editor.state == .success && self.textViews(in: host).contains { $0.string == firstResult && $0.isSelectable } }
         let completed = try XCTUnwrap(textViews(in: host).first { $0.string == firstResult })
@@ -512,13 +493,9 @@ final class EditorResultSurfaceTests: XCTestCase {
         completed.setSelectedRange(NSRange(location: 0, length: 6))
         XCTAssertEqual(completed.selectedRange().length, 6)
 
-        // A new cleanup transitions the same surface into streaming preview.
         let previewBody = (1...60).map { "Потоковая строка \($0) предпросмотра." }.joined(separator: "\n")
         editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture", partialPreviewEnabled: true)
-        let secondDeadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while !(await api.isWaiting) && ContinuousClock.now < secondDeadline { await Task.yield() }
-        let secondWaiting = await api.isWaiting
-        XCTAssertTrue(secondWaiting)
+        await waitForRequest(api)
         await api.preview(previewBody)
         let preview = try await waitForText(previewBody, in: host)
 
@@ -544,14 +521,12 @@ final class EditorResultSurfaceTests: XCTestCase {
         preview.copy(nil)
         XCTAssertEqual(NSPasteboard.general.changeCount, pasteboardChangeCount, "Direct copy: must not write preview text")
 
-        // Reading and scrolling remain enabled on the preview.
         let previewScroll = try XCTUnwrap(preview.enclosingScrollView)
         previewScroll.contentView.scroll(to: NSPoint(x: 0, y: 100))
         previewScroll.reflectScrolledClipView(previewScroll.contentView)
         XCTAssertGreaterThan(previewScroll.contentView.bounds.origin.y, 0, "Preview must remain scrollable")
         XCTAssertEqual(preview.string, previewBody)
 
-        // The final result restores selection and copy.
         let secondResult = previewBody + "\nВторое подтверждённое окончание."
         await api.finish(secondResult)
         try await waitUntil(in: host) { editor.state == .success && self.textViews(in: host).contains { $0.string == secondResult && $0.isSelectable } }
@@ -614,13 +589,13 @@ final class EditorResultSurfaceTests: XCTestCase {
         _ = NSApplication.shared
         let api = ResultSurfaceAPI()
         let credentials = ResultSurfaceCredentials()
-        let clipboard = ResultSurfaceClipboard()
-        let history = HistoryStore(persistence: ResultSurfaceHistory())
+        let clipboard = RecordingClipboard()
+        let history = HistoryStore(persistence: EmptyHistoryPersistence())
         let defaultsName = "rusifikator-result-surface-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         let settings = SettingsViewModel(
             store: SettingsStore(defaults: defaults), credentials: credentials,
-            loginItem: LoginItemController(service: ResultSurfaceLoginItem())
+            loginItem: LoginItemController(service: UnavailableLoginItemService())
         )
         let editor = EditorViewModel(apiClient: api, credentials: credentials, clipboard: clipboard, history: history)
         let host = NSHostingView(rootView: EditorView(
@@ -640,10 +615,7 @@ final class EditorResultSurfaceTests: XCTestCase {
         await settings.waitForInitialLoad()
         editor.source = "Вымышленный исходник"
         editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture", partialPreviewEnabled: true)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while !(await api.isWaiting) && ContinuousClock.now < deadline { await Task.yield() }
-        let waiting = await api.isWaiting
-        XCTAssertTrue(waiting)
+        await waitForRequest(api)
 
         let bodyChunks = [
             "Начало: e",
@@ -693,13 +665,13 @@ final class EditorResultSurfaceTests: XCTestCase {
         _ = NSApplication.shared
         let api = ResultSurfaceAPI()
         let credentials = ResultSurfaceCredentials()
-        let clipboard = ResultSurfaceClipboard()
-        let history = HistoryStore(persistence: ResultSurfaceHistory())
+        let clipboard = RecordingClipboard()
+        let history = HistoryStore(persistence: EmptyHistoryPersistence())
         let defaultsName = "rusifikator-result-surface-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         let settings = SettingsViewModel(
             store: SettingsStore(defaults: defaults), credentials: credentials,
-            loginItem: LoginItemController(service: ResultSurfaceLoginItem())
+            loginItem: LoginItemController(service: UnavailableLoginItemService())
         )
         let editor = EditorViewModel(apiClient: api, credentials: credentials, clipboard: clipboard, history: history)
         let host = NSHostingView(rootView: EditorView(
@@ -722,10 +694,7 @@ final class EditorResultSurfaceTests: XCTestCase {
         let previewText = "\"\(body)\"" + "\n\n\n\n"
         editor.source = "Вымышленный исходник"
         editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture", partialPreviewEnabled: true)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while !(await api.isWaiting) && ContinuousClock.now < deadline { await Task.yield() }
-        let waiting = await api.isWaiting
-        XCTAssertTrue(waiting, file: file, line: line)
+        await waitForRequest(api, file: file, line: line)
 
         await api.preview(previewText)
         let preview = try await waitForText(previewText, in: host)
@@ -909,24 +878,20 @@ private actor ResultSurfaceSaveCredentials: AsyncCredentialStoring {
         write = nil
     }
 }
-private struct ResultSurfaceHistory: HistoryPersisting {
-    func load(maximumEntryCount: Int) async -> HistoryLoadResult { .loaded([]) }
-    func persist(_ entries: [HistoryEntry], generation: Int) async throws {}
-}
-@MainActor private final class ResultSurfaceClipboard: ClipboardService {
-    var values: [String] = []
-    var succeeds = true
-    @discardableResult
-    func copy(_ text: String) -> Bool {
-        values.append(text)
-        return succeeds
+
+extension EditorResultSurfaceTests {
+    private func waitForRequest(
+        _ api: ResultSurfaceAPI,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !(await api.isWaiting) && ContinuousClock.now < deadline {
+            await Task.yield()
+        }
+        let waiting = await api.isWaiting
+        XCTAssertTrue(waiting, file: file, line: line)
     }
-}
-@MainActor private final class ResultSurfaceLoginItem: LoginItemServicing {
-    var status: LoginItemController.Status { .unavailable }
-    func register() throws {}
-    func unregister() throws {}
-    func openSystemSettings() {}
 }
 
 @MainActor
