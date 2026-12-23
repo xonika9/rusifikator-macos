@@ -431,6 +431,46 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(reboundCall.apiKey, "new-secret")
     }
 
+    func testReplacingLoadedKeyDirectlyAfterChangingProviderURLRebindsOrigin() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = SettingsStore(defaults: defaults)
+        let credentials = MemoryCredentialStore()
+        let checker = RecordingConnectionChecker()
+        try await credentials.saveAPIKey(
+            "existing-secret",
+            for: URL(string: SettingsStore.defaultProviderURLString)!
+        )
+        let model = SettingsViewModel(
+            store: store,
+            credentials: credentials,
+            connectionChecker: checker,
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        model.settingsDidAppear()
+        await model.waitForInitialLoad()
+
+        model.draftProviderURL = "https://other.example/v1"
+        model.draftAPIKey = "existing-secre"
+        model.checkConnection()
+        XCTAssertEqual(
+            model.connectionState,
+            .failure(CredentialStoreError.providerOriginMismatch.localizedDescription)
+        )
+
+        model.draftAPIKey = "brand-new-secret"
+        model.checkConnection()
+        guard let call = await waitForRecordedCall(checker: checker) else { return }
+        XCTAssertEqual(call.url.absoluteString, "https://other.example/v1")
+        XCTAssertEqual(call.apiKey, "brand-new-secret")
+
+        let saved = await model.save()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(store.providerURLString, "https://other.example/v1")
+        let storedKey = try await credentials.apiKey(for: URL(string: "https://other.example/v1")!)
+        XCTAssertEqual(storedKey, "brand-new-secret")
+    }
+
     func testSaveRejectsKeyBoundToDifferentProviderOrigin() async {
         let (defaults, suiteName) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }

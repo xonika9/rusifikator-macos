@@ -467,13 +467,18 @@ final class SettingsViewModel {
     }
 
     private func updateDraftKeyOrigin(previousKey: String) {
-        guard !draftAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
+        let trimmedCurrent = draftAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedCurrent.isEmpty else {
             draftAPIKeyOrigin = nil
             return
         }
-        guard previousKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let trimmedPrevious = previousKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isWholesaleReplacement = !trimmedPrevious.isEmpty
+            && !trimmedCurrent.contains(trimmedPrevious)
+            && !trimmedPrevious.contains(trimmedCurrent)
+        guard trimmedPrevious.isEmpty
                 || draftAPIKeyOrigin == nil
+                || isWholesaleReplacement
         else {
             return
         }
