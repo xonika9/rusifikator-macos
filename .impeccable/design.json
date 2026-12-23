@@ -67,7 +67,7 @@
       "accent-soft": {
         "role": "primary",
         "displayName": "Мягкий зелёный",
-        "canonical": "#E3F0EA",
+        "canonical": "#E5F1EB",
         "tonalRamp": ["#1B3227", "#2C5341", "#3E745B", "#509575", "#6AAF8F", "#8BC1A8", "#BDDBCD", "#EEF6F3"]
       },
       "danger": {
@@ -83,6 +83,7 @@
         "tonalRamp": ["#3B1611", "#63251D", "#8A3428", "#B24334", "#CB5C4D", "#D78075", "#E8B7B0", "#F9EDEB"]
       }
     },
+    "darkColors": {"window": "#202122", "surface": "#2E3031", "raised": "#3D3F40", "text": "#F0F2F0", "text-soft": "#B6BAB7", "text-faint": "#A8ACA9", "line": "#484C4D", "line-strong": "#626768", "hairline": "rgba(255,255,255,0.10)", "accent": "#5ABC97", "accent-hover": "#7ACFAF", "accent-soft": "#213A2F", "accent-button-fill": "#2B7A60", "accent-button-hover": "#256B54", "accent-button-ink": "#FFFFFF", "danger": "#F2766D", "danger-soft": "#4A2826", "danger-button-fill": "#B93E36", "danger-button-hover": "#A3352E", "danger-button-ink": "#FFFFFF", "warning": "#FBB94E", "warning-soft": "#47371C", "disabled-button-fill": "#353839", "disabled-button-ink": "#A8ACA9"},
     "typographyMeta": {
       "title": {"displayName": "Заголовок", "purpose": "Название окна и главное действие."},
       "body": {"displayName": "Основной текст", "purpose": "Редактор, результат и поля."},
@@ -99,7 +100,7 @@
       "kind": "button",
       "refersTo": "button-primary",
       "description": "Единственное главное действие на рабочем экране.",
-      "html": "<button class=\"ds-btn-primary\">Очистить текст</button>",
+      "html": "<button class=\"ds-btn-primary\">Отправить</button>",
       "css": ".ds-btn-primary { width: 100%; height: 38px; border: 0; border-radius: 8px; background: #28715A; color: #FFFFFF; font: 600 13px -apple-system, BlinkMacSystemFont, sans-serif; } .ds-btn-primary:hover { background: #215F4C; } .ds-btn-primary:focus-visible { outline: 2px solid #28715A; outline-offset: 2px; }"
     },
     {
@@ -108,14 +109,14 @@
       "refersTo": "input",
       "description": "Компактное поле для адреса API, ключа и модели.",
       "html": "<input class=\"ds-input\" value=\"proxy/gpt-5.6-terra\" aria-label=\"Модель\">",
-      "css": ".ds-input { width: 260px; height: 34px; padding: 0 9px; border: 1px solid #D9DDD9; border-radius: 8px; background: #FFFFFF; color: #1D211F; font: 400 13px -apple-system, BlinkMacSystemFont, sans-serif; } .ds-input:hover { border-color: #C6CBC7; } .ds-input:focus-visible { outline: 2px solid #28715A; outline-offset: 1px; }"
+      "css": ".ds-input { width: 260px; height: 34px; padding: 0 9px; border: 1px solid #C6CBC7; border-radius: 8px; background: #FFFFFF; color: #1D211F; font: 400 13px -apple-system, BlinkMacSystemFont, sans-serif; } .ds-input:focus-visible { outline: 2px solid #28715A; outline-offset: 1px; }"
     },
     {
       "name": "Рабочая поверхность",
       "kind": "card",
       "refersTo": "result-surface",
       "description": "Единая поверхность для пустого состояния, загрузки, ошибки и результата.",
-      "html": "<section class=\"ds-result\">Здесь появится очищенный текст.</section>",
+      "html": "<section class=\"ds-result\">Здесь появится обработанный текст</section>",
       "css": ".ds-result { min-height: 146px; padding: 12px; border: 1px solid #D9DDD9; border-radius: 8px; background: #F4F5F3; color: #6B716D; font: 400 13px -apple-system, BlinkMacSystemFont, sans-serif; }"
     },
     {
@@ -135,7 +136,7 @@
   ],
   "narrative": {
     "northStar": "Один чистый лист",
-    "overview": "Интерфейс выглядит как компактный нативный инструмент macOS: спокойный, собранный и полностью сосредоточенный на одном преобразовании текста. Светлые поверхности, мягкие границы и единственный зелёный акцент создают рабочую и ненавязчивую среду.\n\nПлотность умеренная: главное действие всегда заметно, но не подавляет редактор и результат. Состояние приложения объясняется короткой строкой, а вторичные действия остаются в панели инструментов и контекстном меню.",
+    "overview": "Интерфейс выглядит как компактный нативный инструмент macOS: спокойный, собранный и полностью сосредоточенный на одном преобразовании текста. Нейтральные поверхности светлой и тёмной темы, мягкие границы и единственный зелёный акцент создают рабочую и ненавязчивую среду.\n\nПлотность умеренная: главное действие всегда заметно, но не подавляет редактор и результат. Состояние приложения объясняется короткой строкой, а вторичные действия остаются в панели инструментов и контекстном меню.",
     "keyCharacteristics": [
       "фиксированное компактное окно;",
       "один выразительный акцент;",
