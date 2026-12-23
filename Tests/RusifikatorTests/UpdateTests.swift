@@ -63,14 +63,14 @@ final class UpdateErrorMappingTests: XCTestCase {
         )
         XCTAssertEqual(
             sparkleReport(code: 2001),
-            .failed(message: "Не удалось загрузить обновление. Проверь соединение.")
+            .failed(message: "Не удалось загрузить обновление. Проверь подключение к интернету.")
         )
     }
 
     func testInsecureFeedIsReportedSeparatelyFromSignatureProblems() {
         XCTAssertEqual(
             sparkleReport(.insecureFeedURLError),
-            .failed(message: "Адрес обновлений должен быть HTTPS.")
+            .failed(message: "Адрес обновлений должен использовать HTTPS.")
         )
     }
 

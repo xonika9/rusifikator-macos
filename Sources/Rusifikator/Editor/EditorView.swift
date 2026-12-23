@@ -36,7 +36,7 @@ struct EditorView: View {
     private var toolbar: some View {
         ScreenHeader(
             title: "Русификатор",
-            subtitle: "готовит текст к отправке",
+            subtitle: "Готовит текст к отправке",
             trailing: {
                 HeaderIconButton(
                     systemImage: "clock.arrow.circlepath",

@@ -25,22 +25,22 @@ enum UpdateErrorMapping {
 
         case runningFromDiskImageCode:
             return .failed(
-                message: "Скопируй приложение в «Программы» — из образа диска обновление не ставится."
+                message: "Скопируй приложение в папку «Программы» — обновления нельзя установить с образа диска."
             )
 
         case runningTranslocatedCode:
             return .failed(
-                message: "Скопируй приложение в «Программы» и запусти оттуда, иначе обновление не ставится."
+                message: "Скопируй приложение в папку «Программы» и запусти его оттуда, иначе обновления не установятся."
             )
 
         case insecureFeedURLCode:
-            return .failed(message: "Адрес обновлений должен быть HTTPS.")
+            return .failed(message: "Адрес обновлений должен использовать HTTPS.")
 
         case 1000, 1002, 1004:
-            return .failed(message: "Не удалось прочитать данные об обновлениях.")
+            return .failed(message: "Не удалось прочитать сведения об обновлении.")
 
         case 2000, 2001:
-            return .failed(message: "Не удалось загрузить обновление. Проверь соединение.")
+            return .failed(message: "Не удалось загрузить обновление. Проверь подключение к интернету.")
 
         case 3000...3999:
             return .failed(message: "Не удалось проверить подлинность обновления.")

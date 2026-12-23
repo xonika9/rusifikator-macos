@@ -239,7 +239,7 @@ enum LoginItemError: LocalizedError {
         case .applicationMustBeInstalled:
             "Перемести Русификатор в папку «Программы» и открой его оттуда."
         case .foreignLaunchAgent:
-            "Файл автозапуска уже занят другим приложением."
+            "Файл автозапуска уже принадлежит другому приложению."
         }
     }
 }

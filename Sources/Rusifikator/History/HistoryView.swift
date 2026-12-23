@@ -117,7 +117,7 @@ struct HistoryView: View {
             copyConfirmation.clear()
         }
         .confirmationDialog(
-            "Очистить всю историю?",
+            "Очистить историю?",
             isPresented: $clearConfirmationVisible
         ) {
             Button("Очистить", role: .destructive) {
@@ -167,7 +167,7 @@ struct HistoryView: View {
     private var toolbar: some View {
         ScreenHeader(
             title: "История",
-            subtitle: "последние \(HistoryStore.maximumEntryCount) обработок"
+            subtitle: "Последние \(HistoryStore.maximumEntryCount) обработок"
         ) {
             HeaderIconButton(
                 systemImage: "chevron.left",

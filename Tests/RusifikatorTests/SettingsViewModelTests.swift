@@ -1776,7 +1776,7 @@ final class SettingsViewModelTests: XCTestCase {
         model.setLoginItemEnabled(true)
         XCTAssertEqual(
             model.loginItemMessage,
-            "Файл автозапуска уже занят другим приложением."
+            "Файл автозапуска уже принадлежит другому приложению."
         )
 
         service.registerError = NSError(domain: "PrivateSystemError", code: 99)

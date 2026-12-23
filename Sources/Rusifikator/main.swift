@@ -17,7 +17,7 @@ case .failed:
     let alert = NSAlert()
     alert.alertStyle = .critical
     alert.messageText = "Не удалось запустить Русификатор"
-    alert.informativeText = "Приложению не удалось получить доступ к папке данных. Проверь права доступа и свободное место на диске."
+    alert.informativeText = "Нет доступа к папке с данными. Проверь права доступа и свободное место на диске, затем снова открой Русификатор."
     alert.runModal()
     exit(EXIT_FAILURE)
 case .primary:

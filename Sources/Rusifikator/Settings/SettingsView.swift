@@ -292,7 +292,7 @@ struct SettingsView: View {
             return "Обновления недоступны в этой сборке."
         }
         if case .available = updates.state {
-            return "Установку подтвердишь в окне обновления."
+            return "Подтверди установку в окне обновления."
         }
         return updates.installedVersionDescription
     }
