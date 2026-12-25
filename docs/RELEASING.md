@@ -7,7 +7,7 @@ from a release that went wrong.
 ## Version numbers
 
 Releases use calendar versions `YY.M.D.N`, for example `26.11.22.1`: the release
-date in `Europe/Moscow` without leading zeros in month and day, then the number
+date in UTC without leading zeros in month and day, then the number
 of the release that day, starting at 1. The number says nothing about
 compatibility; incompatible changes are described in the changelog.
 

@@ -44,7 +44,7 @@ Load the installed `humanizer-ru` skill for the final Russian prose and apply it
 
 Both version fields hold the same calendar version `YY.M.D.N` defined in `docs/RELEASING.md`. After fetching the public tags, `scripts/next-version.sh` prints the next one. Announce it and continue within the requested mode without a separate confirmation.
 
-A version the owner names takes precedence when it has a valid date, is newer than the latest public release and has no public tag or release; otherwise report the conflict and ask only about that. When midnight in Moscow passes before the release commit, recompute a computed version and align the changelog date.
+A version the owner names takes precedence when it has a valid date, is newer than the latest public release and has no public tag or release; otherwise report the conflict and ask only about that. When midnight UTC passes before the release commit, recompute a computed version and align the changelog date.
 
 ## Prepare the release files
 
