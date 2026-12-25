@@ -13,12 +13,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let networkSessions = NetworkSessionOwner()
     private let popover = NSPopover()
     private var appearanceObservation: NSKeyValueObservation?
+    private var accessibilityOptionsObservation: NSObjectProtocol?
     private var statusItem: NSStatusItem?
     private var updater: (any UpdateStarting)?
     private var updaterStartup: Task<Void, Never>?
     private var updaterStartupID: UUID?
     private var isTerminating = false
     private let scheduleUpdater: (@escaping @MainActor () -> Void) -> Task<Void, Never>
+    private let shouldReduceMotion: () -> Bool
+    private let workspaceNotificationCenter: NotificationCenter
     private let replyToTermination: (NSApplication, Bool) -> Void
     private let makeUpdater: (@escaping (UpdateReport) -> Void) -> any UpdateStarting
 
@@ -42,6 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             Task { @MainActor in operation() }
         },
         editorNow: @escaping @Sendable () -> Date = { Date() },
+        shouldReduceMotion: @escaping () -> Bool = {
+            NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        },
+        workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
         replyToTermination: @escaping (NSApplication, Bool) -> Void = { sender, allowed in
             sender.reply(toApplicationShouldTerminate: allowed)
         }
@@ -49,6 +56,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         self.credentials = credentials
         self.makeUpdater = makeUpdater
         self.scheduleUpdater = scheduleUpdater
+        self.shouldReduceMotion = shouldReduceMotion
+        self.workspaceNotificationCenter = workspaceNotificationCenter
         self.replyToTermination = replyToTermination
         self.history = history
         let client = OpenAICompatibleClient(sessionOwner: networkSessions)
@@ -80,8 +89,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         scheduleUpdaterStartup()
     }
 
+    isolated deinit {
+        stopObservingAccessibilityOptions()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         cancelUpdaterStartup()
+        stopObservingAccessibilityOptions()
         statusItem = nil
     }
 
@@ -132,6 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func popoverWillShow(_ notification: Notification) {
+        syncPopoverMotionPreference()
         editor.popoverWillShow()
     }
 
@@ -153,12 +168,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
         popover.behavior = .transient
-        popover.animates = true
+        syncPopoverMotionPreference()
+        stopObservingAccessibilityOptions()
+        accessibilityOptionsObservation = workspaceNotificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.syncPopoverMotionPreference()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.syncPopoverMotionPreference()
+                }
+            }
+        }
         popover.delegate = self
         popover.contentSize = NSSize(
             width: PopoverLayout.width,
             height: PopoverLayout.height
         )
+    }
+
+    private func syncPopoverMotionPreference() {
+        popover.animates = !shouldReduceMotion()
+    }
+
+    private func stopObservingAccessibilityOptions() {
+        guard let observation = accessibilityOptionsObservation else { return }
+        workspaceNotificationCenter.removeObserver(observation)
+        accessibilityOptionsObservation = nil
     }
 
     private func installPopoverContentIfNeeded() {
@@ -281,6 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         installPopoverContentIfNeeded()
+        syncPopoverMotionPreference()
 
         if !popover.isShown {
             popover.show(

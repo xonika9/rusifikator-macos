@@ -14,7 +14,7 @@ body:
     attributes:
       label: Application version
       description: Right-click the Rusifikator icon in the menu bar; the version is at the top of the menu.
-      placeholder: "26.12.16.1"
+      placeholder: "26.12.23.1"
     validations:
       required: true
   - type: input

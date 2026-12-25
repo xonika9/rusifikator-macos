@@ -27,12 +27,94 @@ release_notes_path="$release_dir/RELEASE_NOTES.md"
 sparkle_notes_path="$release_dir/Rusifikator-$canonical_version.md"
 
 sparkle_tools="$release_repo_root/.build/artifacts/sparkle/Sparkle/bin"
+keychain_timeout_seconds=${RUSIFIKATOR_KEYCHAIN_TIMEOUT_SECONDS:-20}
 
 require_sparkle_tools() {
   [[ -x "$sparkle_tools/generate_appcast" ]] || {
     print -u2 "Sparkle tools are missing. Run 'swift build' first."
     exit 1
   }
+}
+
+run_with_timeout() {
+  local seconds=$1
+  local label=$2
+  shift 2
+  [[ "$seconds" =~ '^[1-9][0-9]*$' ]] || {
+    print -u2 "Timeout for $label must be a positive integer number of seconds, got: $seconds"
+    return 1
+  }
+  (( $# > 0 )) || {
+    print -u2 "Timed out operation requires a command for $label"
+    return 1
+  }
+  if ! command -v python3 >/dev/null 2>&1; then
+    print -u2 "Required tool is missing: python3"
+    return 1
+  fi
+  python3 - "$seconds" "$label" "$@" <<'PY'
+import os
+import signal
+import subprocess
+import sys
+import time
+
+seconds = int(sys.argv[1])
+label = sys.argv[2]
+command = sys.argv[3:]
+
+try:
+    process = subprocess.Popen(command, start_new_session=True)
+except OSError as error:
+    print(f"Could not run {label}: {error}", file=sys.stderr)
+    sys.exit(127)
+
+def terminate_group():
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+    deadline = time.monotonic() + 2
+    while process.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+
+def handle_signal(signum, _frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    terminate_group()
+    sys.exit(128 + signum)
+
+signal.signal(signal.SIGTERM, handle_signal)
+signal.signal(signal.SIGINT, handle_signal)
+signal.signal(signal.SIGHUP, handle_signal)
+
+try:
+    status = process.wait(timeout=seconds)
+except subprocess.TimeoutExpired:
+    terminate_group()
+    print(
+        f"Timed out waiting for {label} after {seconds}s "
+        "(macOS Keychain may be waiting for interactive approval)",
+        file=sys.stderr,
+    )
+    sys.exit(124)
+except KeyboardInterrupt:
+    terminate_group()
+    sys.exit(130)
+
+if status < 0:
+    sys.exit(128 + (-status))
+sys.exit(status)
+PY
 }
 
 require_calendar_version() {

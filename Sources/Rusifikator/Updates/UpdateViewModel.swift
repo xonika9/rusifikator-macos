@@ -52,6 +52,24 @@ final class UpdateViewModel {
             : "Установлена версия \(installedVersion) (\(canonicalVersion))"
     }
 
+    var statusDetail: String {
+        if state == .preparing {
+            return "Проверка станет доступна после подготовки."
+        }
+        if case let .failed(message) = state {
+            return message
+        }
+        if !isAvailable {
+            return "Обновления недоступны в этой сборке."
+        }
+        if case let .available(_, windowShown) = state {
+            return windowShown
+                ? "Подтверди установку в окне обновления."
+                : "Нажми «Проверить обновления», чтобы открыть окно."
+        }
+        return installedVersionDescription
+    }
+
     func checkForUpdates() {
         guard let checker, canCheck else {
             if checker == nil && state == .idle {
@@ -70,14 +88,26 @@ final class UpdateViewModel {
         switch report {
         case let .availabilityChanged(available):
             mechanismCanCheck = available
-        case let .foundUpdate(version):
-            state = .available(version: version)
+        case let .foundUpdate(version, windowShown):
+            if case let .available(currentVersion, true) = state,
+               currentVersion == version,
+               !windowShown {
+                return
+            }
+            state = .available(version: version, windowShown: windowShown)
         case .noUpdateFound:
             state = .upToDate
         case .cancelledByUser:
             state = .idle
         case let .failed(message):
             state = .failed(message)
+        case .updateSessionFinished:
+            switch state {
+            case .checking, .available:
+                state = .idle
+            case .preparing, .idle, .upToDate, .failed:
+                break
+            }
         case .updateCycleFinished:
             if state == .checking {
                 state = .idle

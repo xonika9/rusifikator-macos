@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    timeout-minutes: 20
+    runs-on: macos-15
+    # swift build and swift test require the macOS 26 SDK, which is not yet
+    # available on GitHub's macos-15 runner. Until a macOS 26 runner exists, CI
+    # validates Info.plist, release metadata and changelog parity, secret scan,
+    # system prompt fixture parity, and the release-script regression suite.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Lint Info.plist
+        run: plutil -lint Sources/Rusifikator/Resources/Rusifikator-Info.plist
+
+      - name: Validate release metadata and changelog
+        run: |
+          zsh -euo pipefail -c '
+            source scripts/release-metadata.sh
+            require_calendar_version
+            if [[ "$canonical_version" != "$display_version" ]]; then
+              print -u2 "CFBundleShortVersionString $display_version and CFBundleVersion $canonical_version disagree"
+              exit 1
+            fi
+            extract_release_notes >/dev/null
+          '
+
+      - name: Run static release guards, system prompt parity, and release script tests
+        run: scripts/release-checks.sh --guards-only

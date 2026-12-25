@@ -135,9 +135,17 @@ final class SettingsViewModel {
 
     func settingsDidAppear() {
         refreshLoginItemStatus()
-        guard !didRequestInitialCredentialLoad else { return }
-        didRequestInitialCredentialLoad = true
         guard !isShuttingDown else { return }
+        if !didRequestInitialCredentialLoad {
+            didRequestInitialCredentialLoad = true
+            reloadCredential()
+            return
+        }
+        guard loadMessage != nil,
+              loadTask == nil,
+              !isSaving,
+              draftAPIKey.isEmpty
+        else { return }
         reloadCredential()
     }
 

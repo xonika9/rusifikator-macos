@@ -5,7 +5,7 @@ enum UpdateState: Equatable, Sendable {
     case idle
     case checking
     case upToDate
-    case available(version: String)
+    case available(version: String, windowShown: Bool)
     case failed(String)
 }
 
@@ -27,9 +27,10 @@ protocol UpdateStarting: UpdateChecking {
 
 enum UpdateReport: Equatable, Sendable {
     case availabilityChanged(Bool)
-    case foundUpdate(version: String)
+    case foundUpdate(version: String, windowShown: Bool)
     case noUpdateFound
     case cancelledByUser
     case failed(message: String)
+    case updateSessionFinished
     case updateCycleFinished
 }

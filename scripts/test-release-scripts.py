@@ -376,6 +376,187 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(marker.read_text().strip(), "0")
 
+    def test_release_checks_guards_only_runs_static_guards_without_build_version_or_smoke(self):
+        ran = self.root / "ran.log"
+        fake_bin = self.prepare_release_check_repo(
+            swift_script=f'#!/bin/sh\necho swift >> "{ran}"\nexit 9\n',
+            write_changelog=False,
+        )
+        write_executable(
+            self.scripts / "test-release-scripts.py",
+            f'#!/usr/bin/env python3\nfrom pathlib import Path\nwith Path({str(ran)!r}).open("a") as f: f.write("release-tests\\n")\n',
+        )
+        write_executable(
+            self.scripts / "test-system-prompt.sh",
+            f'#!/bin/sh\necho system-prompt >> "{ran}"\nexit 0\n',
+        )
+        for name in ("package-app.sh", "smoke-test-app.sh", "build-release-artifacts.sh"):
+            write_executable(
+                self.scripts / name,
+                f'#!/bin/sh\necho {name} >> "{ran}"\nexit 9\n',
+            )
+        env = env_with_bin(fake_bin)
+        result = self.run_script("release-checks.sh", "--guards-only", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(ran.read_text().splitlines(), ["release-tests", "system-prompt"])
+
+        # Secret scan still blocks in --guards-only mode.
+        leak = self.root / "untracked-leak.txt"
+        marker = "sk-proj-" + "Z" * 24
+        leak.write_text(marker + "\n")
+        ran.unlink()
+        result = self.run_script("release-checks.sh", "--guards-only", env=env)
+        leak.unlink()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("untracked-leak.txt", result.stderr)
+        self.assertNotIn(marker, result.stdout + result.stderr)
+        self.assertFalse(ran.exists())
+
+        # System prompt failure still blocks in --guards-only mode.
+        write_executable(self.scripts / "test-system-prompt.sh", "#!/bin/sh\necho prompt drift >&2\nexit 1\n")
+        result = self.run_script("release-checks.sh", "--guards-only", env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("prompt drift", result.stderr)
+
+    def test_release_checks_rejects_unknown_flags(self):
+        ran = self.root / "ran.log"
+        fake_bin = self.prepare_release_check_repo(write_changelog=True)
+        write_executable(
+            self.scripts / "test-release-scripts.py",
+            f'#!/usr/bin/env python3\nfrom pathlib import Path\nPath({str(ran)!r}).write_text("ran\\n")\n',
+        )
+        env = env_with_bin(fake_bin)
+        for bad_args in (("--unknown",), ("--guards-only", "extra"), ("positional",)):
+            with self.subTest(args=bad_args):
+                result = self.run_script("release-checks.sh", *bad_args, env=env)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("Usage:", result.stderr)
+                self.assertFalse(ran.exists())
+
+    def test_run_with_timeout_propagates_status_and_validates_seconds(self):
+        def call(snippet):
+            return subprocess.run(
+                ["/bin/zsh", "-c", f'source "{self.scripts / "release-metadata.sh"}"; {snippet}'],
+                cwd=self.root, text=True, capture_output=True, timeout=20,
+            )
+
+        ok = call("run_with_timeout 5 probe /usr/bin/true")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+        fail = call('run_with_timeout 5 probe /bin/sh -c "exit 7"')
+        self.assertEqual(fail.returncode, 7, fail.stderr)
+
+        for bad in ("0", "-3", "abc"):
+            with self.subTest(seconds=bad):
+                res = call(f"run_with_timeout {bad} probe /usr/bin/true")
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("positive integer", res.stderr)
+
+    def test_run_with_timeout_kills_process_group_on_timeout(self):
+        pids_dir = self.root / "timeout-pids"
+        pids_dir.mkdir()
+        spawner = self.root / "spawn-hang.py"
+        write_executable(spawner, f'''#!/usr/bin/env python3
+import os, subprocess, sys, time
+from pathlib import Path
+out = Path({str(pids_dir)!r})
+grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+(out / "child.pid").write_text(str(os.getpid()))
+(out / "grandchild.pid").write_text(str(grandchild.pid))
+time.sleep(60)
+''')
+        started = time.monotonic()
+        result = subprocess.run(
+            [
+                "/bin/zsh", "-c",
+                f'source "{self.scripts / "release-metadata.sh"}"; run_with_timeout 1 hang-probe "{spawner}"',
+            ],
+            cwd=self.root, text=True, capture_output=True, timeout=20,
+        )
+        elapsed = time.monotonic() - started
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertIn("Timed out waiting for hang-probe after 1s", result.stderr)
+        self.assertIn("Keychain", result.stderr)
+        self.assertLess(elapsed, 10.0)
+        for name in ("child.pid", "grandchild.pid"):
+            pid = int((pids_dir / name).read_text().strip())
+            self.assertFalse(self._pid_is_alive(pid), f"{name} ({pid}) survived timeout")
+
+    def test_run_with_timeout_kills_process_group_on_sigterm_and_sigint(self):
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signal=sig.name):
+                pids_dir = self.root / f"sig-pids-{sig.name}"
+                pids_dir.mkdir()
+                spawner = self.root / f"spawn-sig-{sig.name}.py"
+                write_executable(spawner, f'''#!/usr/bin/env python3
+import os, subprocess, sys, time
+from pathlib import Path
+out = Path({str(pids_dir)!r})
+grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+(out / "child.pid").write_text(str(os.getpid()))
+(out / "grandchild.pid").write_text(str(grandchild.pid))
+time.sleep(60)
+''')
+                with subprocess.Popen(
+                    [
+                        "/bin/zsh", "-c",
+                        f'source "{self.scripts / "release-metadata.sh"}"; run_with_timeout 20 sig-probe "{spawner}"',
+                    ],
+                    cwd=self.root,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    start_new_session=True,
+                ) as proc:
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        if (pids_dir / "grandchild.pid").exists():
+                            break
+                        time.sleep(0.05)
+                    self.assertTrue((pids_dir / "grandchild.pid").exists(), "spawner did not start")
+                    child_pid = int((pids_dir / "child.pid").read_text().strip())
+                    grandchild_pid = int((pids_dir / "grandchild.pid").read_text().strip())
+                    os.killpg(proc.pid, sig)
+                    proc.wait(timeout=10)
+                    self.assertNotEqual(proc.returncode, 0)
+                wait_deadline = time.monotonic() + 5
+                while time.monotonic() < wait_deadline and (
+                    self._pid_is_alive(child_pid) or self._pid_is_alive(grandchild_pid)
+                ):
+                    time.sleep(0.05)
+                self.assertFalse(self._pid_is_alive(child_pid), f"child {child_pid} survived {sig.name}")
+                self.assertFalse(self._pid_is_alive(grandchild_pid), f"grandchild {grandchild_pid} survived {sig.name}")
+
+    def test_sparkle_commands_honor_keychain_timeout(self):
+        # 1) generate_appcast timeout in build-release-artifacts.sh
+        write_executable(self.tools / "generate_appcast", "#!/bin/sh\nsleep 30\n")
+        write_executable(self.scripts / "make-dmg.sh", '''#!/bin/zsh
+source "${0:A:h}/release-metadata.sh"
+print -r -- fixture-disk-image > "$dmg_path"
+''')
+        (self.root / "CHANGELOG.md").write_text("## 26.11.22.1 — 2026-11-22\n\nFixture notes.\n")
+        env = dict(os.environ, RUSIFIKATOR_KEYCHAIN_TIMEOUT_SECONDS="1")
+        build_result = self.run_script("build-release-artifacts.sh", env=env)
+        self.assertEqual(build_result.returncode, 124, build_result.stdout + build_result.stderr)
+        self.assertIn("Timed out waiting for generate_appcast after 1s", build_result.stderr)
+
+        # 2) sign_update timeout in verify-release-artifacts.sh
+        downloaded = self.root / "downloaded-timeout"
+        self.make_artifacts(downloaded)
+        write_executable(self.tools / "sign_update", "#!/bin/sh\nsleep 30\n")
+        verify_result = self.run_script("verify-release-artifacts.sh", downloaded, env=env)
+        self.assertEqual(verify_result.returncode, 124, verify_result.stdout + verify_result.stderr)
+        self.assertIn("Timed out waiting for sign_update after 1s", verify_result.stderr)
+
+    @staticmethod
+    def _pid_is_alive(pid):
+        result = subprocess.run(
+            ["/bin/ps", "-p", str(pid), "-o", "stat="],
+            text=True, capture_output=True,
+        )
+        state = result.stdout.strip()
+        return result.returncode == 0 and bool(state) and not state.startswith("Z")
+
     def test_calendar_version_is_accepted_only_when_fields_and_changelog_agree(self):
         for version, date in (("26.11.22.1", "2026-11-22"), ("27.1.5.12", "2027-01-05")):
             with self.subTest(version=version):
@@ -876,6 +1057,227 @@ print -r -- fixture-disk-image > "$dmg_path"
                 self.assertIn("malformed entry on line 1", result.stderr)
                 self.assertFalse(marker.exists())
 
+    def prepare_package_fixture(self, include_autoupdate=True):
+        shutil.copy2(REPOSITORY / "Package.swift", self.root / "Package.swift")
+        fixtures = self.root / "Tests/Fixtures"
+        fixtures.mkdir(parents=True, exist_ok=True)
+        (fixtures / "ExpectedSystemPrompt.txt").write_text("fixture system prompt\n")
+        resources = self.root / "Sources/Rusifikator/Resources"
+        (resources / "SystemPrompt.txt").write_text("fixture system prompt\n")
+        (resources / "Rusifikator.icns").write_bytes(b"fixture icon\n")
+        info = plistlib.loads(self.info_plist.read_bytes())
+        info.update({
+            "CFBundleIdentifier": "dev.gotacat.Rusifikator",
+            "CFBundleDisplayName": "Русификатор",
+            "CFBundleExecutable": "Rusifikator",
+            "CFBundleIconFile": "Rusifikator.icns",
+            "LSUIElement": True,
+            "LSMinimumSystemVersion": "26.0",
+        })
+        self.info_plist.write_bytes(plistlib.dumps(info))
+
+        release_bin = self.root / "fake-release-bin"
+        release_bin.mkdir(parents=True, exist_ok=True)
+        app_exe = release_bin / "Rusifikator"
+        shutil.copyfile(self.stub_binaries["arm64"], app_exe)
+        app_exe.chmod(0o755)
+
+        sparkle = release_bin / "Sparkle.framework"
+        version_b = sparkle / "Versions/B"
+        (version_b / "Resources").mkdir(parents=True)
+        (version_b / "Headers").mkdir()
+        (version_b / "Headers/Sparkle.h").write_text("// header\n")
+        sparkle_bin = version_b / "Sparkle"
+        shutil.copyfile(self.stub_binaries["arm64"], sparkle_bin)
+        sparkle_bin.chmod(0o755)
+        (version_b / "Resources/Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": "org.sparkle-project.Sparkle",
+            "CFBundleExecutable": "Sparkle",
+            "CFBundlePackageType": "FMWK",
+            "CFBundleShortVersionString": "2.9.4",
+            "CFBundleVersion": "2040",
+        }))
+
+        def write_helper_bundle(bundle_path, bundle_id, executable_name, package_type):
+            (bundle_path / "Contents/MacOS").mkdir(parents=True)
+            exe = bundle_path / "Contents/MacOS" / executable_name
+            shutil.copyfile(self.stub_binaries["arm64"], exe)
+            exe.chmod(0o755)
+            (bundle_path / "Contents/Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleIdentifier": bundle_id,
+                "CFBundleExecutable": executable_name,
+                "CFBundlePackageType": package_type,
+                "CFBundleShortVersionString": "2.9.4",
+                "CFBundleVersion": "2040",
+            }))
+
+        write_helper_bundle(
+            version_b / "XPCServices/Downloader.xpc",
+            "org.sparkle-project.DownloaderService",
+            "Downloader",
+            "XPC!",
+        )
+        write_helper_bundle(
+            version_b / "XPCServices/Installer.xpc",
+            "org.sparkle-project.InstallerLauncher",
+            "Installer",
+            "XPC!",
+        )
+        write_helper_bundle(
+            version_b / "Updater.app",
+            "org.sparkle-project.Sparkle.Updater",
+            "Updater",
+            "APPL",
+        )
+
+        if include_autoupdate:
+            autoupdate = version_b / "Autoupdate"
+            shutil.copyfile(self.stub_binaries["arm64"], autoupdate)
+            autoupdate.chmod(0o755)
+            entitlements = self.root / "autoupdate.entitlements"
+            entitlements.write_bytes(plistlib.dumps({
+                "com.apple.application-identifier": "org.sparkle-project.Sparkle.Autoupdate",
+            }))
+            subprocess.run(
+                [
+                    "codesign", "--force", "--sign", "-", "--timestamp=none",
+                    "--entitlements", str(entitlements), str(autoupdate),
+                ],
+                check=True, capture_output=True, text=True, timeout=30,
+            )
+
+        (sparkle / "Versions/Current").symlink_to("B")
+        (sparkle / "Sparkle").symlink_to("Versions/Current/Sparkle")
+        (sparkle / "Resources").symlink_to("Versions/Current/Resources")
+        (sparkle / "Headers").symlink_to("Versions/Current/Headers")
+
+        fake_bin = self.root / "pkg-bin"
+        fake_bin.mkdir(exist_ok=True)
+        write_executable(
+            fake_bin / "swift",
+            f'''#!/bin/sh
+if [ "$*" = "build -c release --show-bin-path" ]; then
+  echo "{release_bin}"
+  exit 0
+fi
+if [ "$*" = "build -c release" ]; then
+  exit 0
+fi
+echo "unexpected swift args: $*" >&2
+exit 1
+''',
+        )
+        return fake_bin
+
+    def test_package_app_signs_inner_to_outer_and_preserves_autoupdate_entitlement(self):
+        fake_bin = self.prepare_package_fixture()
+        result = self.run_script("package-app.sh", env=env_with_bin(fake_bin))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        app = self.root / "dist/Rusifikator.app"
+        verify = subprocess.run(
+            ["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)],
+            text=True, capture_output=True, timeout=30,
+        )
+        self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+
+        sparkle = app / "Contents/Frameworks/Sparkle.framework/Versions/B"
+        autoupdate = sparkle / "Autoupdate"
+        ent = subprocess.run(
+            ["codesign", "-d", "--entitlements", "-", "--xml", str(autoupdate)],
+            text=True, capture_output=True, timeout=30,
+        )
+        self.assertEqual(ent.returncode, 0, ent.stdout + ent.stderr)
+        parsed = plistlib.loads(ent.stdout.encode("utf-8"))
+        self.assertEqual(
+            parsed.get("com.apple.application-identifier"),
+            "org.sparkle-project.Sparkle.Autoupdate",
+        )
+
+        for helper in (
+            sparkle / "XPCServices/Downloader.xpc",
+            sparkle / "XPCServices/Installer.xpc",
+            sparkle / "Updater.app",
+            autoupdate,
+        ):
+            with self.subTest(helper=helper.name):
+                dv = subprocess.run(
+                    ["codesign", "-dv", str(helper)],
+                    text=True, capture_output=True, timeout=30,
+                )
+                self.assertEqual(dv.returncode, 0, dv.stderr)
+                self.assertIn("runtime", dv.stderr)
+
+    def test_package_app_never_uses_deep_signing_and_supports_developer_id_identity(self):
+        fake_bin = self.prepare_package_fixture()
+        log_path = self.root / "codesign-calls.log"
+        write_executable(
+            fake_bin / "codesign",
+            f'''#!/usr/bin/env python3
+import json, os, sys
+with open({str(log_path)!r}, "a") as handle:
+    handle.write(json.dumps(sys.argv[1:]) + "\\n")
+''',
+        )
+        write_executable(self.scripts / "smoke-test-app.sh", "#!/bin/sh\nexit 0\n")
+
+        import json
+        for label, identity, expect_timestamp, expect_outer_runtime in (
+            ("adhoc", None, "--timestamp=none", False),
+            ("devid", "Developer ID Application: Fixture (TEAM123456)", "--timestamp", True),
+        ):
+            with self.subTest(mode=label):
+                log_path.unlink(missing_ok=True)
+                env = env_with_bin(fake_bin)
+                if identity is None:
+                    env.pop("RUSIFIKATOR_SIGN_IDENTITY", None)
+                else:
+                    env["RUSIFIKATOR_SIGN_IDENTITY"] = identity
+                result = self.run_script("package-app.sh", env=env)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+                calls = [json.loads(line) for line in log_path.read_text().splitlines()]
+                self.assertEqual(len(calls), 7)
+                sign_calls, verify_call = calls[:6], calls[6]
+
+                expected_suffixes = [
+                    "Versions/B/XPCServices/Downloader.xpc",
+                    "Versions/B/XPCServices/Installer.xpc",
+                    "Versions/B/Updater.app",
+                    "Versions/B/Autoupdate",
+                    "Frameworks/Sparkle.framework",
+                    "Rusifikator.app",
+                ]
+                for call, suffix in zip(sign_calls, expected_suffixes):
+                    self.assertNotIn("--deep", call)
+                    self.assertIn("--force", call)
+                    self.assertIn("--sign", call)
+                    self.assertEqual(call[call.index("--sign") + 1], identity or "-")
+                    self.assertIn(expect_timestamp, call)
+                    self.assertTrue(call[-1].endswith(suffix), (call[-1], suffix))
+
+                # All four Sparkle helpers get hardened runtime; Autoupdate preserves entitlements.
+                for helper_call in sign_calls[:4]:
+                    self.assertIn("--options", helper_call)
+                    self.assertEqual(helper_call[helper_call.index("--options") + 1], "runtime")
+                self.assertIn("--preserve-metadata=entitlements", sign_calls[3])
+
+                for outer_call in sign_calls[4:]:
+                    if expect_outer_runtime:
+                        self.assertIn("--options", outer_call)
+                        self.assertEqual(outer_call[outer_call.index("--options") + 1], "runtime")
+                    else:
+                        self.assertNotIn("--options", outer_call)
+
+                self.assertEqual(verify_call[:4], ["--verify", "--deep", "--strict", "--verbose=2"])
+
+    def test_package_app_fails_when_sparkle_helper_is_missing(self):
+        fake_bin = self.prepare_package_fixture(include_autoupdate=False)
+        result = self.run_script("package-app.sh", env=env_with_bin(fake_bin))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Sparkle helper is missing", result.stderr)
+        self.assertIn("Autoupdate", result.stderr)
+
 
 FAKE_APP_SCRIPT = r'''#!/usr/bin/env python3
 import fcntl
@@ -887,7 +1289,8 @@ import sys
 import time
 
 home = Path(os.environ["HOME"])
-lock_dir = home / "Library/Application Support/Rusifikator"
+data_dir_env = os.environ.get("RUSIFIKATOR_DATA_DIR", "")
+lock_dir = Path(data_dir_env) if data_dir_env else home / "Library/Application Support/Rusifikator"
 lock_path = lock_dir / "dev.gotacat.Rusifikator.instance.lock"
 state = Path(os.environ["FAKE_APP_STATE"])
 scenario = os.environ.get("FAKE_APP_SCENARIO", "normal")
@@ -924,6 +1327,8 @@ launches = state / "launches"
 count = int(launches.read_text()) if launches.exists() else 0
 count += 1
 launches.write_text(str(count))
+with open(state / "data_dirs.log", "a") as handle:
+    handle.write("{}\n".format(data_dir_env))
 log("launch {} {}".format(count, scenario))
 if count == 1:
     (state / "primary.pid").write_text("{}\n".format(os.getpid()))
@@ -1025,6 +1430,7 @@ class SmokeTestScriptTests(unittest.TestCase):
             FAKE_APP_SCENARIO=scenario,
             FAKE_APP_STATE=str(self.state),
         )
+        env.pop("RUSIFIKATOR_DATA_DIR", None)
         if extra_env:
             env.update(extra_env)
         return subprocess.run(
@@ -1079,6 +1485,12 @@ class SmokeTestScriptTests(unittest.TestCase):
         self.assertIn("primary_claimed", events)
         self.assertIn("launch 2 normal", events)
         self.assertIn("secondary_exit", events)
+        data_dirs = (self.state / "data_dirs.log").read_text().splitlines()
+        self.assertEqual(len(data_dirs), 2)
+        self.assertEqual(data_dirs[0], data_dirs[1])
+        self.assertTrue(data_dirs[0].startswith("/"))
+        self.assertNotEqual(Path(data_dirs[0]), self.lock_path.parent)
+        self.assertFalse(Path(data_dirs[0]).exists(), "temporary RUSIFIKATOR_DATA_DIR must be cleaned up")
         primary_pid = self.read_pid("primary.pid")
         second_pid = self.read_pid("second.pid")
         self.assertTrue(self.wait_not_running(primary_pid))
@@ -1087,19 +1499,36 @@ class SmokeTestScriptTests(unittest.TestCase):
         self.assertIn(f"{primary_pid} 15", signals)
         self.assertNotIn(f"{second_pid} ", signals)
 
-    def test_smoke_test_detects_already_busy_session_without_launching(self):
+    def test_smoke_test_passes_while_default_session_lock_is_held(self):
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         self.addCleanup(os.close, descriptor)
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
         result = self.run_smoke("normal")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"Smoke test passed: {self.app.resolve()}", result.stdout)
+        probe = os.open(self.lock_path, os.O_RDWR)
+        self.addCleanup(os.close, probe)
+        with self.assertRaises(BlockingIOError):
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_smoke_test_detects_already_busy_session_without_launching(self):
+        busy_dir = self.root / "explicit-data-dir"
+        busy_lock = busy_dir / "dev.gotacat.Rusifikator.instance.lock"
+        busy_dir.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(busy_lock, os.O_CREAT | os.O_RDWR, 0o600)
+        self.addCleanup(os.close, descriptor)
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        result = self.run_smoke("normal", extra_env={"RUSIFIKATOR_DATA_DIR": str(busy_dir)})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("dev.gotacat.Rusifikator", result.stderr)
-        self.assertIn(str(self.lock_path), result.stderr)
+        self.assertIn(str(busy_lock), result.stderr)
         self.assertIn("owns this user session", result.stderr)
         self.assertFalse((self.state / "events.log").exists())
-        probe = os.open(self.lock_path, os.O_RDWR)
+        self.assertTrue(busy_dir.exists(), "caller-provided RUSIFIKATOR_DATA_DIR must not be removed")
+        probe = os.open(busy_lock, os.O_RDWR)
         self.addCleanup(os.close, probe)
         with self.assertRaises(BlockingIOError):
             fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)

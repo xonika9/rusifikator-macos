@@ -36,10 +36,16 @@ This is a native macOS 26 menu-bar application built as a Swift Package.
 - Only one instance may run per user session. The claim is an advisory file
   lock keyed by bundle identifier, taken in `Sources/Rusifikator/main.swift`
   before the delegate exists. Never identify instances by process name and
-  never terminate another process.
+  never terminate another process. `RUSIFIKATOR_DATA_DIR` (validated absolute,
+  non-root, NUL-free path) overrides the support and lock directory for
+  isolated runs while preserving `~/Library/Application Support/Rusifikator`
+  when unset or invalid.
 - Keep updates on Sparkle. Serve the feed over HTTPS, keep `SUPublicEDKey` in
   the bundle, and keep the private EdDSA key in the Keychain only — never in
-  the repository, the artifacts, the logs or the shipped application.
+  the repository, the artifacts, the logs or the shipped application. Release
+  scripts bound Sparkle Keychain calls (`generate_appcast`, `sign_update`) via
+  `run_with_timeout` using `RUSIFIKATOR_KEYCHAIN_TIMEOUT_SECONDS` (default
+  `20`).
 - `CFBundleShortVersionString` and `CFBundleVersion` hold the same calendar
   version `YY.M.D.N`; the update channel compares it, so it must increase with
   every release.
@@ -73,14 +79,25 @@ swift build
 swift test
 ```
 
+`swift test` uses the in-memory Keychain backend by default and skips native
+Accessibility tests when AX trust or an interactive GUI session is unavailable.
+Set `RUSIFIKATOR_TEST_LIVE_KEYCHAIN=1` to exercise the real login Keychain, and
+`RUSIFIKATOR_REQUIRE_AX_TESTS=1` to fail instead of skipping when Accessibility
+is unavailable.
+
 After changing the system prompt:
 
 ```sh
 scripts/test-system-prompt.sh
 ```
 
-After changing release scripts or their regression tests, run the release-guard
-regression checks documented in `docs/RELEASING.md`.
+After changing release scripts or their regression tests:
+
+```sh
+python3 scripts/test-release-scripts.py
+scripts/release-checks.sh --guards-only
+zsh -c 'source scripts/release-metadata.sh; require_calendar_version && extract_release_notes >/dev/null'
+```
 
 After changing packaging, resources, or application metadata:
 
@@ -89,7 +106,12 @@ scripts/package-app.sh
 scripts/smoke-test-app.sh dist/Rusifikator.app
 ```
 
-The packaging script replaces the ignored `dist/Rusifikator.app` artifact.
+`scripts/package-app.sh` replaces the ignored `dist/Rusifikator.app` artifact.
+`scripts/smoke-test-app.sh` creates and cleans up a temporary
+`RUSIFIKATOR_DATA_DIR`, so live smoke tests pass without conflicting with a
+running `/Applications/Rusifikator.app`. For release artifact builds and
+verification, `RUSIFIKATOR_KEYCHAIN_TIMEOUT_SECONDS` (default `20`) bounds
+Sparkle Keychain operations (`generate_appcast`, `sign_update`).
 There is no automated UI test suite; visually inspect affected flows for UI
 changes.
 
@@ -98,9 +120,9 @@ changes.
 
 Performance notes for this repository live in `docs/research/performance/`.
 
-- Before changing code for speed, memory, load, or cost, read `docs/research/performance/README.md` and the recent entries of `docs/research/performance/journal.md`; do not retry an approach the journal records as rejected without new evidence.
+- Before changing code for speed, memory, load, or cost, read `docs/research/performance/README.md`, `docs/research/performance/findings.md`, and the recent entries of `docs/research/performance/journal.md`; do not retry an approach the journal records as rejected without new evidence.
 - Keep any wait, retry, or limit that the notes or a code comment mark as a guard, unless the condition it protects is handled another way.
-- Claim a performance gain only with before-and-after numbers measured as `docs/research/performance/README.md` describes, and record the attempt in the journal, including reverted ones.
+- Claim a performance gain only with before-and-after numbers measured as `docs/research/performance/README.md` describes, and record the attempt in the journal, including reverted ones. When the change fixes a finding in `docs/research/performance/findings.md`, set it to `fixed` and name the check.
 <!-- x9-performance:end -->
 
 <!-- x9-context-files-generator:execution:start -->
@@ -143,7 +165,7 @@ Shared overrides from the `x9-context-files-generator` template. Explicit user a
 These rules bind every Compound Engineering executor that plans or implements a delivery stage and take precedence over skill defaults. The acceptance lead is the user or an agent or role the user has explicitly authorized to accept this work. This block neither requires a CTO nor creates another project role.
 
 - Any work, including review, planning, and implementation, may use a model from another provider configured in this environment and give it the private-repository content the work needs, without separate confirmation. Inside T3 Code, launch such a worker through T3 `delegate_task`, not through a skill's own launcher such as `ce-work` cross-model execution, so the user can see and stop it in the app.
-- Multi-model work (Bake-off candidates, oracle panels, cross-model review) uses only Claude and GPT families unless the user asks otherwise.
+- Multi-model work (Bake-off candidates, oracle panels, cross-model review) follows the active model-routing configuration (`~/.agents/models.md` and `~/.agents/models.json`, with repository `.x9-models.json` and `.x9-cto.json` overrides) unless the user asks otherwise.
 - Unless the user explicitly authorizes a different shipping path, shipping for a delivery stage ends at local commits in the authorized checkout: do not push, open or update a pull request, merge, babysit, or write to a tracker. This is the project-defined shipping process for standalone `ce-work` and an explicit `commit only` override for interactive `ce-debug` runs within the stage. Publication after acceptance follows the user's explicit grant and repository instructions; without one, the owner publishes after acceptance.
 - For any paid external action in a delivery stage, stay within the approved target, actions, attempt count, and budget; if a previous attempt's outcome is unknown, reconcile it through read-only status or receipts before considering another attempt rather than risking a duplicate paid action.
 - Before planning, implementing, verifying, accepting, simplifying, reviewing, or retrying a paid action for a delivery stage with `ce-*` skills (`ce-plan`, `ce-work`, `ce-debug`, `ce-simplify-code`, `ce-code-review`), read `.agents/policies/compound-engineering.md` (and re-read it if compacted) — it owns stage Verification Contracts, depth assessment, per-unit fresh subagent commits, acceptance, simplify/review sequencing, and departures. If the file is missing or unreadable, stop only the dependent stage work and report it.

@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -93,16 +94,28 @@ enum InstanceIdentity {
 
     static func lockURL(
         bundleIdentifier: String,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL {
-        AppStorageDirectory.url(fileManager: fileManager)
-            .appendingPathComponent("\(bundleIdentifier).instance.lock")
+        AppStorageDirectory.url(
+            fileManager: fileManager,
+            environment: environment
+        )
+        .appendingPathComponent("\(bundleIdentifier).instance.lock")
     }
 
     static func activationNotificationName(
-        bundleIdentifier: String
+        bundleIdentifier: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Notification.Name {
-        Notification.Name("\(bundleIdentifier).activateRunningInstance")
+        if let override = AppStorageDirectory.validatedOverrideDirectoryURL(
+            from: environment[AppStorageDirectory.dataDirectoryEnvironmentKey]
+        ) {
+            let digest = SHA256.hash(data: Data(override.path.utf8))
+            let suffix = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+            return Notification.Name("\(bundleIdentifier).activateRunningInstance.\(suffix)")
+        }
+        return Notification.Name("\(bundleIdentifier).activateRunningInstance")
     }
 }
 
@@ -186,13 +199,20 @@ final class SingleInstanceGate {
         }
     }
 
-    convenience init(bundleIdentifier: String) {
+    convenience init(
+        bundleIdentifier: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
         let name = InstanceIdentity.activationNotificationName(
-            bundleIdentifier: bundleIdentifier
+            bundleIdentifier: bundleIdentifier,
+            environment: environment
         )
         self.init(
             lock: InstanceLock(
-                url: InstanceIdentity.lockURL(bundleIdentifier: bundleIdentifier)
+                url: InstanceIdentity.lockURL(
+                    bundleIdentifier: bundleIdentifier,
+                    environment: environment
+                )
             ),
             channel: DistributedActivationChannel(name: name)
         )

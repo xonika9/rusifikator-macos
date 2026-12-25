@@ -4,3 +4,14 @@
 dist/
 __pycache__/
 *.pyc
+
+# Secrets, signing material, and logs
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.pem
+*.key
+*.mobileprovision
+*.log

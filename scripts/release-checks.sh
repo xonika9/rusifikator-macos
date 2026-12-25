@@ -2,6 +2,21 @@
 
 set -euo pipefail
 
+guards_only=0
+while (( $# > 0 )); do
+  case "$1" in
+    --guards-only)
+      guards_only=1
+      shift
+      ;;
+    *)
+      print -u2 "Unknown option: $1"
+      print -u2 "Usage: scripts/release-checks.sh [--guards-only]"
+      exit 2
+      ;;
+  esac
+done
+
 source "${0:A:h}/release-metadata.sh"
 
 step() {
@@ -34,14 +49,19 @@ print "no key or token patterns found"
 step "release script tests"
 (cd "$release_repo_root" && python3 scripts/test-release-scripts.py)
 
+step "system prompt"
+"$release_repo_root/scripts/test-system-prompt.sh"
+
+if (( guards_only )); then
+  print "\nRelease guard checks passed"
+  exit 0
+fi
+
 step "swift build"
 (cd "$release_repo_root" && swift build)
 
 step "swift test"
 (cd "$release_repo_root" && swift test)
-
-step "system prompt"
-"$release_repo_root/scripts/test-system-prompt.sh"
 
 step "version consistency"
 require_calendar_version

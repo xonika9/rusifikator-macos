@@ -294,16 +294,120 @@ private final class Results: @unchecked Sendable {
     }
 }
 
+final class AppStorageDirectoryTests: XCTestCase {
+    func testUnsetDataDirPreservesDefaultApplicationSupportPath() {
+        let expected = AppStorageDirectory.defaultURL()
+        XCTAssertEqual(AppStorageDirectory.url(environment: [:]), expected)
+        XCTAssertEqual(expected.lastPathComponent, "Rusifikator")
+        XCTAssertTrue(expected.path.hasSuffix("/Application Support/Rusifikator"))
+    }
+
+    func testValidAbsoluteDataDirOverridesSupportAndLockDirectory() {
+        let env = [AppStorageDirectory.dataDirectoryEnvironmentKey: "/tmp/rusifikator-isolated"]
+        XCTAssertEqual(
+            AppStorageDirectory.validatedOverrideDirectoryURL(from: "/tmp/rusifikator-isolated")?.path,
+            "/tmp/rusifikator-isolated"
+        )
+        XCTAssertEqual(
+            AppStorageDirectory.url(environment: env).path,
+            "/tmp/rusifikator-isolated"
+        )
+        XCTAssertEqual(
+            InstanceIdentity.lockURL(
+                bundleIdentifier: "dev.gotacat.Rusifikator",
+                environment: env
+            ).path,
+            "/tmp/rusifikator-isolated/dev.gotacat.Rusifikator.instance.lock"
+        )
+
+        let dotted = AppStorageDirectory.validatedOverrideDirectoryURL(
+            from: "/tmp/rusifikator-a/../rusifikator-b"
+        )
+        XCTAssertEqual(dotted?.path, "/tmp/rusifikator-b")
+    }
+
+    func testInvalidDataDirValuesAreRejectedAndFallBackToDefault() {
+        let invalidValues = [
+            "",
+            "relative/path",
+            "./local",
+            "../parent",
+            "/",
+            "///",
+            "/..",
+            "/nonexistent/..",
+            "/tmp/rusifikator\0suffix"
+        ]
+        let defaultURL = AppStorageDirectory.defaultURL()
+
+        for invalid in invalidValues {
+            XCTAssertNil(
+                AppStorageDirectory.validatedOverrideDirectoryURL(from: invalid),
+                "Expected rejection for \(invalid.debugDescription)"
+            )
+            let env = [AppStorageDirectory.dataDirectoryEnvironmentKey: invalid]
+            XCTAssertEqual(
+                AppStorageDirectory.url(environment: env),
+                defaultURL,
+                "Expected default fallback for \(invalid.debugDescription)"
+            )
+            XCTAssertEqual(
+                InstanceIdentity.lockURL(
+                    bundleIdentifier: "dev.gotacat.Rusifikator",
+                    environment: env
+                ),
+                defaultURL.appendingPathComponent("dev.gotacat.Rusifikator.instance.lock"),
+                "Expected default lock URL for \(invalid.debugDescription)"
+            )
+            XCTAssertEqual(
+                InstanceIdentity.activationNotificationName(
+                    bundleIdentifier: "dev.gotacat.Rusifikator",
+                    environment: env
+                ),
+                Notification.Name("dev.gotacat.Rusifikator.activateRunningInstance"),
+                "Expected default activation channel for \(invalid.debugDescription)"
+            )
+        }
+    }
+
+    func testValidDataDirScopesActivationChannelWithoutAffectingDefault() {
+        let defaultName = InstanceIdentity.activationNotificationName(
+            bundleIdentifier: "dev.gotacat.Rusifikator",
+            environment: [:]
+        )
+        let isolatedA = InstanceIdentity.activationNotificationName(
+            bundleIdentifier: "dev.gotacat.Rusifikator",
+            environment: [AppStorageDirectory.dataDirectoryEnvironmentKey: "/tmp/rusifikator-a"]
+        )
+        let isolatedARepeat = InstanceIdentity.activationNotificationName(
+            bundleIdentifier: "dev.gotacat.Rusifikator",
+            environment: [AppStorageDirectory.dataDirectoryEnvironmentKey: "/tmp/rusifikator-a/"]
+        )
+        let isolatedB = InstanceIdentity.activationNotificationName(
+            bundleIdentifier: "dev.gotacat.Rusifikator",
+            environment: [AppStorageDirectory.dataDirectoryEnvironmentKey: "/tmp/rusifikator-b"]
+        )
+
+        XCTAssertEqual(defaultName, Notification.Name("dev.gotacat.Rusifikator.activateRunningInstance"))
+        XCTAssertNotEqual(isolatedA, defaultName)
+        XCTAssertEqual(isolatedA, isolatedARepeat)
+        XCTAssertNotEqual(isolatedA, isolatedB)
+    }
+}
+
 final class InstanceIdentityTests: XCTestCase {
     func testIdentityFollowsTheBundleAndNotTheLocationOnDisk() {
         let first = InstanceIdentity.lockURL(
-            bundleIdentifier: "dev.gotacat.Rusifikator"
+            bundleIdentifier: "dev.gotacat.Rusifikator",
+            environment: [:]
         )
         let second = InstanceIdentity.lockURL(
-            bundleIdentifier: "dev.gotacat.Rusifikator"
+            bundleIdentifier: "dev.gotacat.Rusifikator",
+            environment: [:]
         )
         let other = InstanceIdentity.lockURL(
-            bundleIdentifier: "dev.gotacat.SomethingElse"
+            bundleIdentifier: "dev.gotacat.SomethingElse",
+            environment: [:]
         )
 
         XCTAssertEqual(first, second)
@@ -314,7 +418,8 @@ final class InstanceIdentityTests: XCTestCase {
     func testActivationChannelIsScopedToTheBundleIdentifier() {
         XCTAssertEqual(
             InstanceIdentity.activationNotificationName(
-                bundleIdentifier: "dev.gotacat.Rusifikator"
+                bundleIdentifier: "dev.gotacat.Rusifikator",
+                environment: [:]
             ),
             Notification.Name("dev.gotacat.Rusifikator.activateRunningInstance")
         )

@@ -276,12 +276,12 @@ final class AppLaunchTests: XCTestCase {
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         scheduler.run()
 
-        deliverReport?(.foundUpdate(version: "26.12.23.1"))
-        XCTAssertEqual(delegate.updates.state, .available(version: "26.12.23.1"))
+        deliverReport?(.foundUpdate(version: "26.12.23.1", windowShown: false))
+        XCTAssertEqual(delegate.updates.state, .available(version: "26.12.23.1", windowShown: false))
 
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
         deliverReport?(.noUpdateFound)
-        XCTAssertEqual(delegate.updates.state, .available(version: "26.12.23.1"))
+        XCTAssertEqual(delegate.updates.state, .available(version: "26.12.23.1", windowShown: false))
     }
 
     func testStatusItemContextMenuHasSettingsAndQuitWired() {
@@ -374,6 +374,67 @@ final class AppLaunchTests: XCTestCase {
         XCTAssertEqual(popover.appearance?.name, .aqua)
     }
 
+    func testPopoverRespectsReduceMotionPreferenceAndUpdatesOnDisplayOptionsChange() throws {
+        var reduceMotion = true
+        let center = NotificationCenter()
+        let delegate = makeDelegate(
+            shouldReduceMotion: { reduceMotion },
+            workspaceNotificationCenter: center
+        )
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        let popover = try popover(of: delegate)
+        defer {
+            popover.performClose(nil)
+            delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        }
+
+        XCTAssertFalse(popover.animates)
+
+        reduceMotion = false
+        center.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        XCTAssertTrue(popover.animates)
+
+        reduceMotion = true
+        center.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        XCTAssertFalse(popover.animates)
+
+        // Refresh before showing picks up changes even without an intervening notification.
+        reduceMotion = false
+        delegate.popoverWillShow(Notification(name: NSPopover.willShowNotification, object: popover))
+        XCTAssertTrue(popover.animates)
+
+        reduceMotion = true
+        delegate.openSettings()
+        XCTAssertFalse(popover.animates)
+
+        // Termination removes the workspace notification observer.
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        reduceMotion = false
+        center.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        XCTAssertFalse(popover.animates)
+    }
+
+    func testPopoverReduceMotionObserverIsCleanedUpOnDeinit() {
+        var queryCount = 0
+        let center = NotificationCenter()
+        do {
+            let delegate = makeDelegate(
+                shouldReduceMotion: {
+                    queryCount += 1
+                    return false
+                },
+                workspaceNotificationCenter: center
+            )
+            delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+            XCTAssertEqual(queryCount, 1)
+            center.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+            XCTAssertEqual(queryCount, 2)
+        }
+
+        center.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        XCTAssertEqual(queryCount, 2)
+    }
+
     private func mouseUpEvent(
         _ type: NSEvent.EventType,
         modifiers: NSEvent.ModifierFlags
@@ -400,6 +461,8 @@ final class AppLaunchTests: XCTestCase {
         makeUpdater: @escaping (@escaping (UpdateReport) -> Void) -> any UpdateStarting = { _ in LaunchUpdater() },
         scheduler: LaunchScheduler? = nil,
         editorNow: @escaping @Sendable () -> Date = { Date() },
+        shouldReduceMotion: @escaping () -> Bool = { false },
+        workspaceNotificationCenter: NotificationCenter = NotificationCenter(),
         history suppliedHistory: HistoryStore? = nil,
         replyToTermination: @escaping (NSApplication, Bool) -> Void = { _, _ in
             XCTFail("Unexpected termination reply")
@@ -420,6 +483,8 @@ final class AppLaunchTests: XCTestCase {
                 makeUpdater: makeUpdater,
                 scheduleUpdater: scheduler.schedule,
                 editorNow: editorNow,
+                shouldReduceMotion: shouldReduceMotion,
+                workspaceNotificationCenter: workspaceNotificationCenter,
                 replyToTermination: replyToTermination
             )
         }
@@ -430,6 +495,8 @@ final class AppLaunchTests: XCTestCase {
             loginItem: loginItem,
             makeUpdater: makeUpdater,
             editorNow: editorNow,
+            shouldReduceMotion: shouldReduceMotion,
+            workspaceNotificationCenter: workspaceNotificationCenter,
             replyToTermination: replyToTermination
         )
     }

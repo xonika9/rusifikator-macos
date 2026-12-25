@@ -22,6 +22,12 @@ swift build
 swift test
 ```
 
+`swift test` uses the in-memory Keychain backend by default and skips native
+Accessibility tests when AX trust or an interactive GUI session is unavailable.
+Set `RUSIFIKATOR_TEST_LIVE_KEYCHAIN=1` to exercise the real login Keychain, and
+`RUSIFIKATOR_REQUIRE_AX_TESTS=1` to fail instead of skipping when Accessibility
+is unavailable.
+
 After changing the system prompt:
 
 ```sh
@@ -32,6 +38,7 @@ After changing release scripts or their regression tests:
 
 ```sh
 python3 scripts/test-release-scripts.py
+scripts/release-checks.sh --guards-only
 ```
 
 After changing packaging, bundled resources or application metadata:
@@ -42,9 +49,12 @@ scripts/smoke-test-app.sh dist/Rusifikator.app
 ```
 
 `scripts/package-app.sh` replaces the ignored `dist/Rusifikator.app` artifact.
-The smoke test launches that copy, and only one instance may own a user
-session, so quit the installed application first — the script reports the
-bundle identity and the session lock file that is in the way.
+`scripts/smoke-test-app.sh` creates and cleans up a temporary
+`RUSIFIKATOR_DATA_DIR` by default, so live smoke tests launch the packaged copy
+and verify the single-instance lock without quitting an installed
+`/Applications/Rusifikator.app`. Pass `RUSIFIKATOR_DATA_DIR=<abs-path>` to test
+a specific directory, or `RUSIFIKATOR_SMOKE_STATIC_ONLY=1` for static checks
+only.
 
 There is no automated UI test suite. Inspect affected editor, history and
 Settings flows visually when you change the interface.

@@ -12,6 +12,8 @@ prompt="$tested_app_path/Contents/Resources/SystemPrompt.txt"
 icon="$tested_app_path/Contents/Resources/Rusifikator.icns"
 smoke_pids=()
 typeset -A smoke_start_tokens
+smoke_data_dir=
+smoke_data_dir_owned=0
 
 fail() {
   print -u2 "$1"
@@ -100,7 +102,7 @@ require_owned_running() {
 launched_pid=
 launch_instance() {
   local pid token
-  "$executable" >/dev/null 2>&1 &
+  RUSIFIKATOR_DATA_DIR="$smoke_data_dir" "$executable" >/dev/null 2>&1 &
   pid=$!
   [[ "$pid" == <-> && "$pid" != 0 ]] \
     || fail "Could not start application: $tested_app_path"
@@ -123,42 +125,44 @@ session_is_busy() {
 
 cleanup_smoke_processes() {
   local pid deadline
-  if (( ${#smoke_pids[@]} == 0 )); then
-    return 0
-  fi
+  if (( ${#smoke_pids[@]} > 0 )); then
+    for pid in "${smoke_pids[@]}"; do
+      case "$(process_classification "$pid")" in
+        owned)
+          kill -TERM "$pid" 2>/dev/null || true
+          ;;
+        unclear)
+          if process_is_present "$pid"; then
+            print -u2 "Refusing to signal process $pid: ownership is unclear"
+          fi
+          ;;
+      esac
+    done
 
-  for pid in "${smoke_pids[@]}"; do
-    case "$(process_classification "$pid")" in
-      owned)
-        kill -TERM "$pid" 2>/dev/null || true
-        ;;
-      unclear)
-        if process_is_present "$pid"; then
-          print -u2 "Refusing to signal process $pid: ownership is unclear"
+    deadline=$((SECONDS + 5))
+    while (( SECONDS < deadline )); do
+      local -i alive=0
+      for pid in "${smoke_pids[@]}"; do
+        if [[ "$(process_classification "$pid")" == owned ]]; then
+          alive=1
         fi
-        ;;
-    esac
-  done
+      done
+      if (( alive == 0 )); then
+        break
+      fi
+      sleep 0.1
+    done
 
-  deadline=$((SECONDS + 5))
-  while (( SECONDS < deadline )); do
-    local -i alive=0
     for pid in "${smoke_pids[@]}"; do
       if [[ "$(process_classification "$pid")" == owned ]]; then
-        alive=1
+        kill -KILL "$pid" 2>/dev/null || true
       fi
     done
-    if (( alive == 0 )); then
-      return 0
-    fi
-    sleep 0.1
-  done
+  fi
 
-  for pid in "${smoke_pids[@]}"; do
-    if [[ "$(process_classification "$pid")" == owned ]]; then
-      kill -KILL "$pid" 2>/dev/null || true
-    fi
-  done
+  if (( smoke_data_dir_owned )) && [[ -n "$smoke_data_dir" && -d "$smoke_data_dir" ]]; then
+    rm -rf "$smoke_data_dir"
+  fi
   return 0
 }
 
@@ -322,7 +326,23 @@ if [[ "${RUSIFIKATOR_SMOKE_STATIC_ONLY:-0}" == "1" ]]; then
   exit 0
 fi
 
-instance_lock="$HOME/Library/Application Support/Rusifikator/$bundle_identifier.instance.lock"
+if [[ -n "${RUSIFIKATOR_DATA_DIR:-}" ]]; then
+  smoke_data_dir=$RUSIFIKATOR_DATA_DIR
+  while [[ "$smoke_data_dir" == */ && "$smoke_data_dir" != "/" ]]; do
+    smoke_data_dir=${smoke_data_dir%/}
+  done
+  [[ "$smoke_data_dir" == /* && "$smoke_data_dir" != "/" && "${smoke_data_dir:A}" != "/" ]] \
+    || fail "RUSIFIKATOR_DATA_DIR must be an absolute non-root path: $RUSIFIKATOR_DATA_DIR"
+  smoke_data_dir_owned=0
+else
+  smoke_tmp_base=${TMPDIR:-/tmp}
+  smoke_tmp_base=${smoke_tmp_base%/}
+  smoke_data_dir=$(mktemp -d "${smoke_tmp_base:-/tmp}/rusifikator-smoke.XXXXXX") \
+    || fail "Could not create temporary RUSIFIKATOR_DATA_DIR"
+  smoke_data_dir_owned=1
+fi
+
+instance_lock="$smoke_data_dir/$bundle_identifier.instance.lock"
 if session_is_busy; then
   print -u2 "Another copy of Русификатор already owns this user session (bundle $bundle_identifier)."
   print -u2 "Session lock is held: $instance_lock"

@@ -27,19 +27,32 @@ SwiftPM may need the network to fetch dependencies and binary artifacts,
 especially on the first build.
 
 ```sh
-scripts/release-checks.sh            # the whole mandatory gate
-scripts/build-release-artifacts.sh   # dmg, appcast.xml, checksums, notes
-scripts/verify-release-artifacts.sh  # verify what was built
-scripts/next-version.sh              # the next calendar version
+scripts/release-checks.sh                # the whole mandatory gate
+scripts/release-checks.sh --guards-only  # secret scan, script tests and system prompt check
+scripts/build-release-artifacts.sh       # dmg, appcast.xml, checksums, notes
+scripts/verify-release-artifacts.sh      # verify what was built
+scripts/next-version.sh                  # the next calendar version
 ```
 
-`scripts/release-checks.sh` scans tracked and untracked non-ignored text files
-for key and token patterns, runs the release-script regression tests, builds,
-runs the test suite, compares the bundled system prompt with its fixture, checks
-that both version fields hold the same calendar version and that `CHANGELOG.md`
-has a section for it dated the same day, packages the application, smoke-tests
-the bundle including the single-instance guard, and finally builds and verifies
-the release artifacts.
+`scripts/release-checks.sh --guards-only` runs the secret scan, the
+release-script regression tests and `scripts/test-system-prompt.sh` without
+building, running `swift test`, packaging, smoke-testing or building artifacts.
+The full `scripts/release-checks.sh` gate scans tracked and untracked
+non-ignored text files for key and token patterns, runs the release-script
+regression tests, compares the bundled system prompt with its fixture, builds,
+runs the test suite, checks that both version fields hold the same calendar
+version and that `CHANGELOG.md` has a section for it dated the same day,
+packages the application, smoke-tests the bundle including the single-instance
+guard, and finally builds and verifies the release artifacts.
+
+`scripts/smoke-test-app.sh` creates and cleans up a temporary
+`RUSIFIKATOR_DATA_DIR` by default, so live smoke tests launch the packaged copy
+and verify the single-instance guard without quitting an installed
+`/Applications/Rusifikator.app` and without touching
+`~/Library/Application Support/Rusifikator/`. Set `RUSIFIKATOR_DATA_DIR` to a
+validated absolute, non-root, NUL-free path to test a specific directory, or set
+`RUSIFIKATOR_SMOKE_STATIC_ONLY=1` to run static bundle checks without launching
+the application.
 
 Regression tests for the release guards run without building the application,
 accessing the Keychain or publishing anything:
@@ -48,14 +61,27 @@ accessing the Keychain or publishing anything:
 python3 scripts/test-release-scripts.py
 ```
 
-Two things routinely surprise a first run:
+### The Keychain timeout
 
-- The smoke test launches the packaged copy, and only one instance may own a
-  user session. Quit the installed Rusifikator first; the script reports the
-  bundle identity and the session lock file that is in the way.
-- Building the update metadata reads the private EdDSA key from the Keychain,
-  and macOS may put an authorization dialog on screen and wait. The gate then
-  looks like it hangs with no output. Answer it once with «Всегда разрешать».
+Building the update metadata and verifying signatures reads the private EdDSA
+key from the login Keychain through Sparkle's `generate_appcast` and
+`sign_update`, and macOS may put an authorization dialog on screen and wait. An
+unattended gate would otherwise look like it hangs with no output.
+
+`scripts/release-metadata.sh` wraps those tools in `run_with_timeout`,
+controlled by `RUSIFIKATOR_KEYCHAIN_TIMEOUT_SECONDS` (a positive integer,
+default `20`). When the timeout expires the whole process group is terminated
+and the command ends with a non-zero status (`124`) and a message that macOS
+Keychain may be waiting for interactive approval; a headless run therefore fails
+cleanly instead of hanging. To let a real release pass, answer the Keychain
+dialog once with «Всегда разрешать», or raise the timeout for that run:
+
+```sh
+RUSIFIKATOR_KEYCHAIN_TIMEOUT_SECONDS=120 scripts/release-checks.sh
+```
+
+A timeout exit is a blocker, not a passing check. Never treat it as a success or
+silently skip the signing step.
 
 ## Cutting a version
 
@@ -73,7 +99,8 @@ Two things routinely surprise a first run:
    The default invocation checks local `dist/release`, which cannot prove that
    the published files are correct. A downloaded set does not need
    `RELEASE_NOTES.md`; local preparation still requires it. Missing
-   `sign_update` blocks verification instead of skipping the signature check.
+   `sign_update` or a Keychain timeout blocks verification instead of skipping
+   the signature check.
 
 `appcast.xml` must be attached to **every** release. The feed address resolves
 to the newest release, so a release published without it breaks updating for
@@ -108,6 +135,10 @@ moved or overwritten; a mistake is corrected by the next version.
 
 - **Artifacts broke, nothing is published yet.** Delete `dist/release`, fix the
   cause, run `scripts/release-checks.sh` again.
+- **The Keychain prompt timed out or signing is blocked.** This is a blocker for
+  the gate. Answer the dialog or increase
+  `RUSIFIKATOR_KEYCHAIN_TIMEOUT_SECONDS`, then rerun the failed check; do not
+  bypass `generate_appcast` or `sign_update`.
 - **Published, and the application is unusable.** Ship the next patch version
   the normal way. Its `appcast.xml` becomes current immediately, because the
   feed always points at the newest release.
@@ -121,8 +152,12 @@ moved or overwritten; a mistake is corrected by the next version.
 
 Three changes, none of which breaks installed copies:
 
-1. in `scripts/package-app.sh`, replace `--sign -` with a "Developer ID
-   Application" certificate and `--options runtime`;
+1. pass a "Developer ID Application: …" certificate via
+   `RUSIFIKATOR_SIGN_IDENTITY` (or set it as the default in
+   `scripts/package-app.sh`), keeping explicit inner-to-outer signing without
+   `--deep` — `scripts/package-app.sh` already enables `--timestamp` and
+   `--options runtime` for Developer ID identities and preserves
+   `Sparkle.framework`'s helper entitlements;
 2. add notarization (`notarytool`) and `stapler` for the finished `.dmg` to the
    release process;
 3. leave the EdDSA signature alone — Sparkle checks both, and the key and the

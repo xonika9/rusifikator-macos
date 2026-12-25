@@ -61,7 +61,39 @@ install -m 644 \
   "$staging_app/Contents/Resources/Rusifikator.icns"
 
 plutil -lint "$staging_app/Contents/Info.plist"
-codesign --force --deep --sign - --timestamp=none "$staging_app"
+
+# Sign inner-to-outer and never pass --deep (TN3127): deep signing strips
+# Sparkle/Autoupdate's entitlements and helpers' hardened runtime flag.
+sparkle_xpc_downloader="$staged_sparkle/Versions/B/XPCServices/Downloader.xpc"
+sparkle_xpc_installer="$staged_sparkle/Versions/B/XPCServices/Installer.xpc"
+sparkle_updater="$staged_sparkle/Versions/B/Updater.app"
+sparkle_autoupdate="$staged_sparkle/Versions/B/Autoupdate"
+for helper in "$sparkle_xpc_downloader" "$sparkle_xpc_installer" "$sparkle_updater"; do
+  [[ -d "$helper" ]] || {
+    print -u2 "Sparkle helper is missing: $helper"
+    exit 1
+  }
+done
+[[ -f "$sparkle_autoupdate" ]] || {
+  print -u2 "Sparkle helper is missing: $sparkle_autoupdate"
+  exit 1
+}
+
+sign_identity=${RUSIFIKATOR_SIGN_IDENTITY:--}
+if [[ "$sign_identity" == "Developer ID Application:"* ]]; then
+  helper_sign_flags=(--force --sign "$sign_identity" --timestamp --options runtime)
+  outer_sign_flags=(--force --sign "$sign_identity" --timestamp --options runtime)
+else
+  helper_sign_flags=(--force --sign "$sign_identity" --timestamp=none --options runtime)
+  outer_sign_flags=(--force --sign "$sign_identity" --timestamp=none)
+fi
+
+codesign "${helper_sign_flags[@]}" "$sparkle_xpc_downloader"
+codesign "${helper_sign_flags[@]}" "$sparkle_xpc_installer"
+codesign "${helper_sign_flags[@]}" "$sparkle_updater"
+codesign "${helper_sign_flags[@]}" --preserve-metadata=entitlements "$sparkle_autoupdate"
+codesign "${outer_sign_flags[@]}" "$staged_sparkle"
+codesign "${outer_sign_flags[@]}" "$staging_app"
 codesign --verify --deep --strict --verbose=2 "$staging_app"
 RUSIFIKATOR_SMOKE_STATIC_ONLY=1 "$repo_root/scripts/smoke-test-app.sh" "$staging_app"
 

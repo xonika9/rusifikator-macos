@@ -263,7 +263,7 @@ struct SettingsView: View {
             "Проверяю обновления…"
         case .upToDate:
             "Установлена последняя версия"
-        case let .available(version):
+        case let .available(version, _):
             "Доступна версия \(version)"
         case .failed:
             "Не удалось проверить обновления"
@@ -282,19 +282,7 @@ struct SettingsView: View {
     }
 
     private var updateDetail: String {
-        if updates.state == .preparing {
-            return "Проверка станет доступна после подготовки."
-        }
-        if case let .failed(message) = updates.state {
-            return message
-        }
-        if !updates.isAvailable {
-            return "Обновления недоступны в этой сборке."
-        }
-        if case .available = updates.state {
-            return "Подтверди установку в окне обновления."
-        }
-        return updates.installedVersionDescription
+        updates.statusDetail
     }
 
     private var footer: some View {

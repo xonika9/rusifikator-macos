@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CoreGraphics
 import SwiftUI
 import XCTest
 @testable import Rusifikator
@@ -318,6 +319,90 @@ final class AccessibilityTests: XCTestCase {
         runRunLoop(until: { opened.value }, timeout: 3)
         XCTAssertTrue(opened.value)
     }
+
+    func testAccessibilitySkipPolicySkipsOnlyUnavailableEnvironmentUnlessRequired() {
+        let interactiveTrusted = AXEnvironmentSnapshot(
+            isTrusted: true,
+            isInteractiveSession: true
+        )
+        let untrusted = AXEnvironmentSnapshot(
+            isTrusted: false,
+            isInteractiveSession: true
+        )
+        let headless = AXEnvironmentSnapshot(
+            isTrusted: true,
+            isInteractiveSession: false
+        )
+
+        XCTAssertNotNil(
+            AXAvailabilityPolicy.skipMessage(
+                for: .unavailable("Accessibility API is disabled"),
+                axEnvironment: interactiveTrusted,
+                environment: [:]
+            )
+        )
+        XCTAssertNotNil(
+            AXAvailabilityPolicy.skipMessage(
+                for: .noAccessibleWindows("TestWindow"),
+                axEnvironment: interactiveTrusted,
+                environment: [:]
+            )
+        )
+        XCTAssertNotNil(
+            AXAvailabilityPolicy.skipMessage(
+                for: .missingWindow("TestWindow"),
+                axEnvironment: untrusted,
+                environment: [:]
+            )
+        )
+        XCTAssertNotNil(
+            AXAvailabilityPolicy.skipMessage(
+                for: .missingWindow("TestWindow"),
+                axEnvironment: headless,
+                environment: [:]
+            )
+        )
+
+        // Never mask missing window or query failures when AX is available.
+        XCTAssertNil(
+            AXAvailabilityPolicy.skipMessage(
+                for: .missingWindow("TestWindow"),
+                axEnvironment: interactiveTrusted,
+                environment: [:]
+            )
+        )
+        XCTAssertNil(
+            AXAvailabilityPolicy.skipMessage(
+                for: .queryFailed(AXError.failure.rawValue),
+                axEnvironment: interactiveTrusted,
+                environment: [:]
+            )
+        )
+        XCTAssertNil(
+            AXAvailabilityPolicy.skipMessage(
+                for: .timeout,
+                axEnvironment: interactiveTrusted,
+                environment: [:]
+            )
+        )
+
+        // Explicit opt-in enforces strict failure even when AX is unavailable.
+        let strictEnv = [AXAvailabilityPolicy.requireEnvironmentKey: "1"]
+        XCTAssertNil(
+            AXAvailabilityPolicy.skipMessage(
+                for: .unavailable("Accessibility API is disabled"),
+                axEnvironment: untrusted,
+                environment: strictEnv
+            )
+        )
+        XCTAssertNil(
+            AXAvailabilityPolicy.skipMessage(
+                for: .noAccessibleWindows("TestWindow"),
+                axEnvironment: headless,
+                environment: strictEnv
+            )
+        )
+    }
 }
 
 // MARK: - Native accessibility tree helpers
@@ -340,17 +425,83 @@ private struct AXSnapshot: Sendable {
     }
 }
 
-private enum AXTestError: Error, CustomStringConvertible {
+private enum AXTestError: Error, Equatable, CustomStringConvertible {
+    case unavailable(String)
+    case noAccessibleWindows(String)
     case missingWindow(String)
+    case queryFailed(Int32)
     case timeout
 
     var description: String {
         switch self {
+        case let .unavailable(reason):
+            return reason
+        case let .noAccessibleWindows(title):
+            return "Native accessibility returned no windows while waiting for \(title)"
         case let .missingWindow(title):
             return "Native accessibility window \(title) did not appear"
+        case let .queryFailed(code):
+            return "Native accessibility query failed with AXError \(code)"
         case .timeout:
             return "Native accessibility query timed out"
         }
+    }
+}
+
+private struct AXEnvironmentSnapshot: Equatable {
+    let isTrusted: Bool
+    let isInteractiveSession: Bool
+
+    static func current() -> Self {
+        Self(
+            isTrusted: AXIsProcessTrusted(),
+            isInteractiveSession: currentSessionIsInteractive()
+        )
+    }
+
+    private static func currentSessionIsInteractive() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+            return false
+        }
+        let onConsole = (session[kCGSessionOnConsoleKey as String] as? NSNumber)?.boolValue ?? false
+        let screenLocked = (session["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false
+        return onConsole && !screenLocked
+    }
+}
+
+private enum AXAvailabilityPolicy {
+    static let requireEnvironmentKey = "RUSIFIKATOR_REQUIRE_AX_TESTS"
+
+    static func requireAccessibilityTests(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        environment[requireEnvironmentKey] == "1"
+    }
+
+    static func skipMessage(
+        for error: AXTestError,
+        axEnvironment: AXEnvironmentSnapshot,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String? {
+        guard !requireAccessibilityTests(environment: environment) else {
+            return nil
+        }
+        let reason: String
+        switch error {
+        case let .unavailable(detail):
+            reason = detail
+        case .noAccessibleWindows:
+            reason = "Native accessibility exposed no windows in this environment"
+        case .missingWindow where !axEnvironment.isTrusted || !axEnvironment.isInteractiveSession:
+            if !axEnvironment.isTrusted {
+                reason = "Accessibility permission is not granted for the test runner"
+            } else {
+                reason = "No unlocked interactive GUI session is available for Accessibility tests"
+            }
+        case .missingWindow, .queryFailed, .timeout:
+            return nil
+        }
+        return "\(reason). Set \(requireEnvironmentKey)=1 to fail instead of skipping."
     }
 }
 
@@ -406,19 +557,41 @@ private func axSnapshot(of element: AXUIElement, depth: Int = 0) -> AXSnapshot {
 private func axWindows() throws -> [AXUIElement] {
     let app = AXUIElementCreateApplication(getpid())
     AXUIElementSetMessagingTimeout(app, 5)
-    guard let value = copyAXAttribute(app, kAXWindowsAttribute as String),
-          let windows = value as? [AXUIElement] else {
-        throw AXTestError.timeout
+    var value: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value)
+    switch status {
+    case .success:
+        guard let windows = value as? [AXUIElement] else {
+            throw AXTestError.timeout
+        }
+        return windows
+    case .apiDisabled:
+        throw AXTestError.unavailable(
+            "Accessibility API is disabled for this process (AXError.apiDisabled)"
+        )
+    case .cannotComplete:
+        throw AXTestError.unavailable(
+            "Accessibility server could not complete the request (AXError.cannotComplete)"
+        )
+    case .notImplemented:
+        throw AXTestError.unavailable(
+            "Accessibility server is unavailable in this session (AXError.notImplemented)"
+        )
+    default:
+        throw AXTestError.queryFailed(status.rawValue)
     }
-    return windows
 }
 
 private func fetchAccessibilityTree(windowTitle: String) throws -> AXSnapshot {
-    for window in try axWindows() {
+    let windows = try axWindows()
+    for window in windows {
         let title = axString(window, kAXTitleAttribute as String) ?? ""
         if title == windowTitle {
             return axSnapshot(of: window)
         }
+    }
+    if windows.isEmpty {
+        throw AXTestError.noAccessibleWindows(windowTitle)
     }
     throw AXTestError.missingWindow(windowTitle)
 }
@@ -461,12 +634,26 @@ private func waitForAccessibilityTree(
     matching predicate: (AXSnapshot) -> Bool
 ) throws -> AXSnapshot {
     var lastTree: AXSnapshot?
-    let deadline = Date().addingTimeInterval(timeout)
+    var lastError: AXTestError?
+    let started = Date()
+    let deadline = started.addingTimeInterval(timeout)
     repeat {
-        if let tree = try? fetchAccessibilityTree(windowTitle: windowTitle) {
+        do {
+            let tree = try fetchAccessibilityTree(windowTitle: windowTitle)
             lastTree = tree
+            lastError = nil
             if predicate(tree) {
                 return tree
+            }
+        } catch let error as AXTestError {
+            lastError = error
+            if case .unavailable = error {
+                let axEnvironment = AXEnvironmentSnapshot.current()
+                if !axEnvironment.isTrusted || !axEnvironment.isInteractiveSession
+                    || Date().timeIntervalSince(started) >= 0.5
+                {
+                    break
+                }
             }
         }
         RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
@@ -474,7 +661,14 @@ private func waitForAccessibilityTree(
     if let lastTree {
         return lastTree
     }
-    throw AXTestError.missingWindow(windowTitle)
+    let finalError = lastError ?? .missingWindow(windowTitle)
+    if let skipReason = AXAvailabilityPolicy.skipMessage(
+        for: finalError,
+        axEnvironment: AXEnvironmentSnapshot.current()
+    ) {
+        throw XCTSkip(skipReason)
+    }
+    throw finalError
 }
 
 @MainActor

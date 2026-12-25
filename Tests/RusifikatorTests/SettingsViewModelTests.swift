@@ -1806,6 +1806,123 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(model.saveState, .idle)
     }
 
+    func testSettingsReappearRetriesFailedInitialCredentialLoadAfterPopoverClose() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentials = ControlledSettingsCredentials()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
+        await credentials.failRead(0, with: CredentialStoreError.keychainFailure(-25293))
+        await model.waitForInitialLoad()
+
+        XCTAssertEqual(
+            model.loadMessage,
+            CredentialStoreError.keychainFailure(-25293).localizedDescription
+        )
+        XCTAssertEqual(model.draftAPIKey, "")
+
+        // Transient popover dismissal only ends presentation and hides the key.
+        model.endSettingsPresentation()
+        model.hideAPIKey()
+
+        // Reopening settings retries the failed Keychain load and recovers.
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(2) else { return }
+        await credentials.finishRead(1, key: "recovered-key")
+        await model.waitForInitialLoad()
+
+        XCTAssertNil(model.loadMessage)
+        XCTAssertNil(model.feedback)
+        XCTAssertEqual(model.draftAPIKey, "recovered-key")
+
+        // Subsequent opens do not re-read Keychain once recovered.
+        model.endSettingsPresentation()
+        model.settingsDidAppear()
+        await allowLateResultsToArrive()
+        let finalReadCount = await credentials.readCount
+        XCTAssertEqual(finalReadCount, 2)
+    }
+
+    func testSettingsReappearAfterLoadErrorDoesNotOverwriteUserDraft() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentials = ControlledSettingsCredentials()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
+        await credentials.failRead(0, with: CredentialStoreError.keychainFailure(-25293))
+        await model.waitForInitialLoad()
+        XCTAssertNotNil(model.loadMessage)
+
+        model.draftAPIKey = "user-typed-draft"
+        model.endSettingsPresentation()
+        model.hideAPIKey()
+
+        model.settingsDidAppear()
+        await allowLateResultsToArrive()
+
+        let readCount = await credentials.readCount
+        XCTAssertEqual(readCount, 1)
+        XCTAssertEqual(model.draftAPIKey, "user-typed-draft")
+    }
+
+    func testSettingsReappearDoesNotDuplicateRetryWhileLoadOrSaveIsInFlight() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentials = ControlledSettingsCredentials()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            connectionChecker: RecordingConnectionChecker(),
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
+        await credentials.failRead(0, with: CredentialStoreError.keychainFailure(-25293))
+        await model.waitForInitialLoad()
+
+        // Retry starts on reopen; repeated appear while in flight must not duplicate.
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(2) else { return }
+        model.settingsDidAppear()
+        await allowLateResultsToArrive()
+        let readsDuringRetry = await credentials.readCount
+        XCTAssertEqual(readsDuringRetry, 2)
+
+        await credentials.failRead(1, with: CredentialStoreError.keychainFailure(-25293))
+        await model.waitForInitialLoad()
+        XCTAssertNotNil(model.loadMessage)
+
+        // While a save is in flight, settingsDidAppear must not kick off a concurrent load.
+        let saveTask = Task { await model.save() }
+        guard await credentials.waitForReads(3) else { return }
+        XCTAssertTrue(model.isSaving)
+        model.settingsDidAppear()
+        await allowLateResultsToArrive()
+        let readsDuringSave = await credentials.readCount
+        XCTAssertEqual(readsDuringSave, 3)
+
+        await credentials.finishRead(2, key: "saved-existing-key")
+        let saved = await saveTask.value
+        XCTAssertTrue(saved)
+        XCTAssertNil(model.loadMessage)
+        XCTAssertEqual(model.draftAPIKey, "saved-existing-key")
+    }
+
     private func apiKeyFields(in view: NSView) -> [NSTextField] {
         let own: [NSTextField] = (view as? NSTextField).map { field in
             field.placeholderString == "API-ключ" ? [field] : []
@@ -2222,6 +2339,13 @@ private actor ControlledSettingsCredentials: AsyncCredentialStoring {
             return
         }
         reads[index].resume(returning: key)
+    }
+    func failRead(_ index: Int, with error: any Error) {
+        guard reads.indices.contains(index) else {
+            XCTFail("No suspended credential read at index \(index)")
+            return
+        }
+        reads[index].resume(throwing: error)
     }
     func finishWrite() { write?.resume(); write = nil }
 }

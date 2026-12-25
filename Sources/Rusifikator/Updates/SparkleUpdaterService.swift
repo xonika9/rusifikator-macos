@@ -47,7 +47,7 @@ final class SparkleUpdaterService: UpdateStarting {
 }
 
 @MainActor
-private final class SparkleDelegateBridge: NSObject, SPUUpdaterDelegate,
+final class SparkleDelegateBridge: NSObject, SPUUpdaterDelegate,
     SPUStandardUserDriverDelegate
 {
     private let report: (UpdateReport) -> Void
@@ -71,15 +71,37 @@ private final class SparkleDelegateBridge: NSObject, SPUUpdaterDelegate,
         forUpdate update: SUAppcastItem,
         state: SPUUserUpdateState
     ) {
-        guard !handleShowingUpdate else { return }
         let version = update.displayVersionString
-        Task { @MainActor in
-            self.report(.foundUpdate(version: version))
-        }
+        deliver(.foundUpdate(version: version, windowShown: handleShowingUpdate))
+    }
+
+    nonisolated func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
+        let version = update.displayVersionString
+        deliver(.foundUpdate(version: version, windowShown: true))
+    }
+
+    nonisolated func standardUserDriverWillFinishUpdateSession() {
+        deliver(.updateSessionFinished)
     }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
-        report(.foundUpdate(version: item.displayVersionString))
+        report(.foundUpdate(version: item.displayVersionString, windowShown: false))
+    }
+
+    func updater(
+        _ updater: SPUUpdater,
+        userDidMake choice: SPUUserUpdateChoice,
+        forUpdate updateItem: SUAppcastItem,
+        state: SPUUserUpdateState
+    ) {
+        switch choice {
+        case .dismiss, .skip:
+            report(.cancelledByUser)
+        case .install:
+            break
+        @unknown default:
+            break
+        }
     }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
@@ -100,5 +122,17 @@ private final class SparkleDelegateBridge: NSObject, SPUUpdaterDelegate,
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
         report(UpdateErrorMapping.report(forError: error as NSError))
+    }
+
+    nonisolated private func deliver(_ updateReport: UpdateReport) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                self.report(updateReport)
+            }
+        } else {
+            Task { @MainActor in
+                self.report(updateReport)
+            }
+        }
     }
 }

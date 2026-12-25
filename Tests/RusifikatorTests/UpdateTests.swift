@@ -182,7 +182,8 @@ final class UpdateViewModelTests: XCTestCase {
 
     func testCycleEndPreservesResultsAlreadyReceived() {
         let cases: [(UpdateReport, UpdateState)] = [
-            (.foundUpdate(version: "1.1"), .available(version: "1.1")),
+            (.foundUpdate(version: "1.1", windowShown: false), .available(version: "1.1", windowShown: false)),
+            (.foundUpdate(version: "1.1", windowShown: true), .available(version: "1.1", windowShown: true)),
             (.noUpdateFound, .upToDate),
             (
                 .failed(message: "Не удалось проверить обновления. Попробуй позже."),
@@ -257,14 +258,100 @@ final class UpdateViewModelTests: XCTestCase {
         let checker = UpdateCheckerSpy()
         let model = makeModel(checker: checker)
 
-        model.handle(.foundUpdate(version: "1.2"))
+        model.handle(.foundUpdate(version: "1.2", windowShown: true))
         checker.isSessionInProgress = true
 
         model.checkForUpdates()
 
         XCTAssertEqual(checker.checkCount, 1)
-        XCTAssertEqual(model.state, .available(version: "1.2"))
+        XCTAssertEqual(model.state, .available(version: "1.2", windowShown: true))
         XCTAssertTrue(model.canCheck)
+    }
+
+    func testSessionFinishClearsStaleAvailableStateAfterDismissOrSkip() {
+        for windowShown in [false, true] {
+            let checker = UpdateCheckerSpy()
+            let model = makeModel(checker: checker)
+
+            model.handle(.foundUpdate(version: "26.12.25.1", windowShown: windowShown))
+            XCTAssertEqual(
+                model.state,
+                .available(version: "26.12.25.1", windowShown: windowShown)
+            )
+
+            model.handle(.updateSessionFinished)
+            XCTAssertEqual(model.state, .idle)
+            XCTAssertTrue(model.canCheck)
+        }
+    }
+
+    func testSessionFinishClearsCheckingButPreservesUpToDateAndFailure() {
+        let checkingSpy = UpdateCheckerSpy()
+        let checkingModel = makeModel(checker: checkingSpy)
+        checkingModel.checkForUpdates()
+        XCTAssertEqual(checkingModel.state, .checking)
+        checkingModel.handle(.updateSessionFinished)
+        XCTAssertEqual(checkingModel.state, .idle)
+
+        let upToDateSpy = UpdateCheckerSpy()
+        let upToDateModel = makeModel(checker: upToDateSpy)
+        upToDateModel.handle(.noUpdateFound)
+        upToDateModel.handle(.updateSessionFinished)
+        XCTAssertEqual(upToDateModel.state, .upToDate)
+
+        let failedSpy = UpdateCheckerSpy()
+        let failedModel = makeModel(checker: failedSpy)
+        failedModel.handle(.failed(message: "Не удалось загрузить обновление."))
+        failedModel.handle(.updateSessionFinished)
+        XCTAssertEqual(failedModel.state, .failed("Не удалось загрузить обновление."))
+    }
+
+    func testSilentScheduledUpdateDistinguishesDeferredCopyFromPresentedWindow() {
+        let checker = UpdateCheckerSpy()
+        let model = makeModel(checker: checker)
+
+        model.handle(.foundUpdate(version: "26.12.25.1", windowShown: false))
+        XCTAssertEqual(model.state, .available(version: "26.12.25.1", windowShown: false))
+        XCTAssertEqual(model.statusDetail, "Нажми «Проверить обновления», чтобы открыть окно.")
+        XCTAssertNotEqual(model.statusDetail, "Подтверди установку в окне обновления.")
+
+        model.handle(.foundUpdate(version: "26.12.25.1", windowShown: true))
+        XCTAssertEqual(model.state, .available(version: "26.12.25.1", windowShown: true))
+        XCTAssertEqual(model.statusDetail, "Подтверди установку в окне обновления.")
+
+        // A late background/didFindValidUpdate report for the same version must not
+        // downgrade an already-presented update window back to deferred.
+        model.handle(.foundUpdate(version: "26.12.25.1", windowShown: false))
+        XCTAssertEqual(model.state, .available(version: "26.12.25.1", windowShown: true))
+
+        model.handle(.updateSessionFinished)
+        XCTAssertEqual(model.state, .idle)
+        XCTAssertEqual(model.statusDetail, "Установлена версия 1.0 (1.0.0)")
+    }
+
+    func testSparkleDelegateBridgeReportsSessionFinishAndUserAttention() {
+        var reports: [UpdateReport] = []
+        let bridge = SparkleDelegateBridge { reports.append($0) }
+        let emptyItem = SUAppcastItem.empty()
+
+        XCTAssertTrue(bridge.supportsGentleScheduledUpdateReminders)
+        XCTAssertFalse(
+            bridge.standardUserDriverShouldHandleShowingScheduledUpdate(
+                emptyItem,
+                andInImmediateFocus: true
+            )
+        )
+
+        bridge.standardUserDriverDidReceiveUserAttention(forUpdate: emptyItem)
+        bridge.standardUserDriverWillFinishUpdateSession()
+
+        XCTAssertEqual(
+            reports,
+            [
+                .foundUpdate(version: emptyItem.displayVersionString, windowShown: true),
+                .updateSessionFinished,
+            ]
+        )
     }
 
     private func makeModel(checker: UpdateCheckerSpy) -> UpdateViewModel {
