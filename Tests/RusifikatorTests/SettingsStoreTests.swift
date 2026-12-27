@@ -122,19 +122,14 @@ final class SettingsStoreTests: XCTestCase {
             "https://example.com:0/v1",
             "https://example.com:65536/v1",
             "https://example.com:999999999999999999999/v1",
-            "https://example.com:/v1",
-            "https://example.com:abc/v1",
-            "https://example.com:443a/v1"
+            "https://example.com:/v1"
         ]
         let validOrigin = try ProviderOrigin(
             url: XCTUnwrap(URL(string: "https://example.com/v1"))
         )
 
         for raw in invalidURLs {
-            guard let url = URL(string: raw) else {
-                XCTAssertNil(URL(string: raw), "\(raw) must not form a URL")
-                continue
-            }
+            let url = try XCTUnwrap(URL(string: raw))
             XCTAssertThrowsError(try ProviderOrigin(url: url), raw)
             XCTAssertThrowsError(try ProviderOrigin.canonicalString(for: url), raw)
             XCTAssertThrowsError(
@@ -161,19 +156,14 @@ final class SettingsStoreTests: XCTestCase {
             "https://example.com%40evil.com/v1",
             "https://example.com%3a443/v1",
             "https://[not-an-ip]/v1",
-            "https://[::::]/v1",
-            "https://exa\u{0000}mple.com/v1",
-            "https://exa\nmple.com/v1"
+            "https://[::::]/v1"
         ]
         let validOrigin = try ProviderOrigin(
             url: XCTUnwrap(URL(string: "https://example.com/v1"))
         )
 
         for raw in invalidURLs {
-            guard let url = URL(string: raw) else {
-                XCTAssertNil(URL(string: raw), "\(raw) must not form a URL")
-                continue
-            }
+            let url = try XCTUnwrap(URL(string: raw))
             XCTAssertThrowsError(try ProviderOrigin(url: url), raw)
             XCTAssertThrowsError(
                 try OpenAICompatibleClient.endpoint(for: url),

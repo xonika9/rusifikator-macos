@@ -81,6 +81,7 @@ final class UpdateErrorMappingTests: XCTestCase {
     func testNoMessageLeaksTechnicalDetail() {
         for code in [0, 1, 3, 1000, 1003, 1005, 2000, 3002, 4005, 5000, 12_345] {
             guard case let .failed(message) = sparkleReport(code: code) else {
+                XCTFail("Expected failed update report for Sparkle error \(code)")
                 continue
             }
             XCTAssertFalse(message.contains("\(code)"))

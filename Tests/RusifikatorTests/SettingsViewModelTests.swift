@@ -8,19 +8,26 @@ import XCTest
 
 @MainActor
 final class SettingsViewModelTests: XCTestCase {
+    nonisolated(unsafe) private var defaults: UserDefaults!
+    nonisolated(unsafe) private var suiteName = ""
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "dev.gotacat.Rusifikator.settings-view-model.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+        super.tearDown()
+    }
+
     func testCheckUsesDraftsWithoutSavingThem() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = MemoryCredentialStore()
         let checker = RecordingConnectionChecker()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(credentials: credentials, connectionChecker: checker))
 
         model.draftProviderURL = "https://draft.example/v1"
         model.draftModel = "draft/model"
@@ -42,17 +49,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testSavePersistsDraftsAndKeyForMatchingOrigin() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = MemoryCredentialStore()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(credentials: credentials))
 
         model.draftProviderURL = "https://saved.example/v1"
         model.draftModel = "saved/model"
@@ -69,20 +67,11 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testSavingEmptyDraftKeepsExistingKeyForOriginalOrigin() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = MemoryCredentialStore()
         let originalURL = URL(string: SettingsStore.defaultProviderURLString)!
         try await credentials.saveAPIKey("existing-secret", for: originalURL)
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store, credentials: credentials))
 
         model.draftProviderURL = "https://other.example/v1"
         XCTAssertEqual(model.draftAPIKey, "existing-secret")
@@ -99,14 +88,7 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testSaveFailureDoesNotPersistDraftSettings() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: FailingSaveCredentialStore(),
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(credentials: FailingCredentialStore(failure: .save))
         model.draftProviderURL = "https://draft.example/v1"
         model.draftModel = "draft/model"
         model.draftAPIKey = "draft-secret"
@@ -122,8 +104,6 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testInitializationLoadsKeyOnlyForStoredOrigin() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         store.providerURLString = "https://current.example/"
         let credentials = MemoryCredentialStore()
@@ -132,14 +112,7 @@ final class SettingsViewModelTests: XCTestCase {
             for: URL(string: "https://other.example/")!
         )
 
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store, credentials: credentials))
 
         XCTAssertEqual(model.draftAPIKey, "")
         XCTAssertEqual(
@@ -149,20 +122,13 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testCredentialReadIsDeferredUntilSettingsAppearsAndRunsOnce() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = MemoryCredentialStore()
         try await credentials.saveAPIKey(
             "stored-secret",
             for: URL(string: SettingsStore.defaultProviderURLString)!
         )
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(store: store, credentials: credentials)
         await allowLateResultsToArrive()
         let initialReads = await credentials.readCount
         XCTAssertEqual(initialReads, 0)
@@ -182,15 +148,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testRepeatedAppearanceDuringInitialLoadDoesNotDuplicateRead() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(credentials: credentials)
         await allowLateResultsToArrive()
         let initialReads = await credentials.readCount
         XCTAssertEqual(initialReads, 0)
@@ -214,20 +173,13 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testSubmitWithoutSettingsAppearancePerformsIndependentCredentialRead() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = MemoryCredentialStore()
         try await credentials.saveAPIKey(
             "stored-secret",
             for: URL(string: SettingsStore.defaultProviderURLString)!
         )
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(store: store, credentials: credentials)
         let editorClient = RecordingEditorAPIClient()
         let editor = EditorViewModel(apiClient: editorClient, credentials: credentials, clipboard: AlwaysSuccessClipboard())
         editor.source = "Расшифровка"
@@ -246,22 +198,13 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testIncrementalProviderURLTypingPreservesKeyBoundToOriginalOrigin() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = MemoryCredentialStore()
         try await credentials.saveAPIKey(
             "current-secret",
             for: URL(string: SettingsStore.defaultProviderURLString)!
         )
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store, credentials: credentials))
 
         model.draftProviderURL = "https://liteapi.gotacat.dev/v1"
         XCTAssertEqual(model.draftAPIKey, "current-secret")
@@ -274,17 +217,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testCheckRejectsKeyBoundToDifferentProviderOrigin() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let checker = RecordingConnectionChecker()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: MemoryCredentialStore(),
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(connectionChecker: checker))
 
         model.draftAPIKey = "draft-secret"
         model.draftProviderURL = "https://other.example/v1"
@@ -299,19 +233,10 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testSaveAndCheckRejectAPIKeysWithInternalControlCharactersBeforeStoringOrSending() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = MemoryCredentialStore()
         let checker = RecordingConnectionChecker()
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store, credentials: credentials, connectionChecker: checker))
 
         let invalidKeys = [
             "  sk-" + "SYNTHETIC-CR-KEY\u{000D}TAIL  ",
@@ -355,18 +280,9 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testSaveAndCheckAcceptValidAPIKeyWithSurroundingWhitespace() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = MemoryCredentialStore()
         let checker = RecordingConnectionChecker()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(credentials: credentials, connectionChecker: checker))
 
         model.draftProviderURL = "https://saved.example/v1"
         model.draftModel = "saved/model"
@@ -390,22 +306,13 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testEditingCarriedKeyDoesNotRebindItToDifferentProviderOrigin() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = MemoryCredentialStore()
         try await credentials.saveAPIKey(
             "original-secret",
             for: URL(string: SettingsStore.defaultProviderURLString)!
         )
         let checker = RecordingConnectionChecker()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(credentials: credentials, connectionChecker: checker))
 
         model.draftProviderURL = "https://other.example/v1"
         model.draftAPIKey += "x"
@@ -427,8 +334,6 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testReplacingLoadedKeyDirectlyAfterChangingProviderURLRebindsOrigin() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = MemoryCredentialStore()
         let checker = RecordingConnectionChecker()
@@ -436,14 +341,7 @@ final class SettingsViewModelTests: XCTestCase {
             "existing-secret",
             for: URL(string: SettingsStore.defaultProviderURLString)!
         )
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store, credentials: credentials, connectionChecker: checker))
 
         model.draftProviderURL = "https://other.example/v1"
         model.draftAPIKey = "existing-secre"
@@ -467,17 +365,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testSaveRejectsKeyBoundToDifferentProviderOrigin() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
-        let model = SettingsViewModel(
-            store: store,
-            credentials: MemoryCredentialStore(),
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store))
 
         model.draftAPIKey = "draft-secret"
         model.draftProviderURL = "https://other.example/v1"
@@ -491,22 +380,13 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testSavingEmptyKeyForChangedProviderRejectsOldOriginCredential() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = MemoryCredentialStore()
         try await credentials.saveAPIKey(
             "existing-secret",
             for: URL(string: SettingsStore.defaultProviderURLString)!
         )
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store, credentials: credentials))
 
         model.draftProviderURL = "https://other.example/v1"
         model.draftAPIKey = ""
@@ -522,20 +402,13 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testSubmitReloadsKeyForCurrentStoredOrigin() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = MemoryCredentialStore()
         try await credentials.saveAPIKey(
             "original-secret",
             for: URL(string: SettingsStore.defaultProviderURLString)!
         )
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(store: store, credentials: credentials)
         let editorClient = RecordingEditorAPIClient()
         let editor = EditorViewModel(apiClient: editorClient, credentials: credentials, clipboard: AlwaysSuccessClipboard())
         editor.source = "Расшифровка"
@@ -566,12 +439,7 @@ final class SettingsViewModelTests: XCTestCase {
             store.providerURLString = "https://initial.example/v1"
             store.model = "initial/model"
             let credentials = ControlledSettingsCredentials()
-            let model = SettingsViewModel(
-                store: store,
-                credentials: credentials,
-                connectionChecker: RecordingConnectionChecker(),
-                loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-            )
+            let model = makeModel(store: store, credentials: credentials)
             model.settingsDidAppear()
             guard await credentials.waitForReads(1) else { return }
             await credentials.finishRead(0, key: "stored-key")
@@ -618,8 +486,6 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testInvalidAppliedSettingsDoNotInterruptActiveRequest() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         store.providerURLString = "https://initial.example/v1"
         store.model = "initial/model"
@@ -628,14 +494,7 @@ final class SettingsViewModelTests: XCTestCase {
             "active-secret",
             for: URL(string: "https://initial.example/v1")!
         )
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store, credentials: credentials))
         let editorClient = PausedEditorAPIClient()
         let editor = EditorViewModel(apiClient: editorClient, credentials: credentials, clipboard: AlwaysSuccessClipboard())
         editor.source = "Активный текст"
@@ -660,20 +519,13 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testSubmitDoesNotSendKeyBoundToDifferentOrigin() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = MemoryCredentialStore()
         try await credentials.saveAPIKey(
             "must-not-leak",
             for: URL(string: SettingsStore.defaultProviderURLString)!
         )
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(store: store, credentials: credentials)
         let editorClient = RecordingEditorAPIClient()
         let editor = EditorViewModel(apiClient: editorClient, credentials: credentials, clipboard: AlwaysSuccessClipboard())
         editor.source = "Расшифровка"
@@ -689,15 +541,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testChangingDraftInvalidatesActiveCheckAndIgnoresLateResult() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let checker = ControlledConnectionChecker()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: MemoryCredentialStore(),
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(connectionChecker: checker)
         model.draftAPIKey = "first-key"
         model.checkConnection()
         guard await waitForConnectionCallCount(1, checker: checker) else { return }
@@ -723,15 +568,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testEachDraftFieldCancelsActiveConnectionCheck() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let checker = ControlledConnectionChecker()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: MemoryCredentialStore(),
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(connectionChecker: checker)
         model.draftAPIKey = "initial-key"
 
         model.checkConnection()
@@ -759,15 +597,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testFailedConnectionCheckCanBeRetried() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let checker = ControlledConnectionChecker()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: MemoryCredentialStore(),
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(connectionChecker: checker)
         model.draftAPIKey = "key"
 
         model.checkConnection()
@@ -787,15 +618,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testUnknownConnectionErrorDoesNotExposeSensitiveDescription() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let checker = ControlledConnectionChecker()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: MemoryCredentialStore(),
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(connectionChecker: checker)
         model.draftAPIKey = "key"
 
         model.checkConnection()
@@ -812,8 +636,6 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testMostRecentSettingsErrorIsShownAndRecoveredWarningsClear() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let loginService = FakeSettingsLoginItemService()
         loginService.registerError = NSError(
             domain: "com.apple.ServiceManagement",
@@ -821,14 +643,7 @@ final class SettingsViewModelTests: XCTestCase {
             userInfo: [NSLocalizedDescriptionKey: "RAW_SYSTEM_ERROR_SECRET"]
         )
         let checker = ControlledConnectionChecker()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: MemoryCredentialStore(),
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: loginService)
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(connectionChecker: checker, loginItem: LoginItemController(service: loginService)))
 
         model.setLoginItemEnabled(true)
         XCTAssertEqual(model.loginItemStatus, .disabled)
@@ -871,16 +686,7 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testActiveCredentialWarningStaysVisibleUntilReadRecovers() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: FailingOnceCredentialStore(),
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(credentials: FailingCredentialStore(failure: .initialRead)))
         let keychainMessage = CredentialStoreError.keychainFailure(-25293).localizedDescription
         XCTAssertEqual(model.feedback?.text, keychainMessage)
         XCTAssertEqual(model.feedback?.isError, true)
@@ -899,18 +705,9 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testRequiresApprovalIsShownAsEnabledAndCanBeDisabled() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let loginService = FakeSettingsLoginItemService()
         loginService.status = .requiresApproval
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: MemoryCredentialStore(),
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: loginService)
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(loginItem: LoginItemController(service: loginService)))
 
         XCTAssertTrue(model.loginItemIsEnabled)
         model.setLoginItemEnabled(false)
@@ -919,15 +716,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testResetClearsCredentialsAndRestoresDraftDefaults() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = MemoryCredentialStore()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(credentials: credentials)
         model.draftProviderURL = "https://saved.example/"
         model.draftModel = "saved/model"
         model.draftAPIKey = "saved-secret"
@@ -948,21 +738,12 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testEditingModelDuringResetDoesNotResurrectDeletedKey() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = RecordingResetCredentials(
             key: "old-secret",
             for: URL(string: SettingsStore.defaultProviderURLString)!
         )
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store, credentials: credentials))
         XCTAssertEqual(model.draftAPIKey, "old-secret")
 
         let reset = Task { await model.reset() }
@@ -993,19 +774,10 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testEditingAPIKeyDuringResetKeepsNewKeyBoundToDraftOrigin() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let defaultURL = URL(string: SettingsStore.defaultProviderURLString)!
         let credentials = RecordingResetCredentials(key: "old-secret", for: defaultURL)
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store, credentials: credentials))
 
         let reset = Task { await model.reset() }
         guard await credentials.waitForDelete() else { return }
@@ -1030,21 +802,12 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testEditingProviderURLDuringResetDoesNotResurrectDeletedKey() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = RecordingResetCredentials(
             key: "old-secret",
             for: URL(string: SettingsStore.defaultProviderURLString)!
         )
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store, credentials: credentials))
 
         let reset = Task { await model.reset() }
         guard await credentials.waitForDelete() else { return }
@@ -1067,21 +830,12 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testNewKeyTypedDuringResetWithChangedURLOnlyBindsToDraftOrigin() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = RecordingResetCredentials(
             key: "old-secret",
             for: URL(string: SettingsStore.defaultProviderURLString)!
         )
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store, credentials: credentials))
 
         let reset = Task { await model.reset() }
         guard await credentials.waitForDelete() else { return }
@@ -1119,21 +873,12 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testResetDeletionFailurePreservesSettingsAndDraftKey() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         store.providerURLString = "https://saved.example/v1"
         store.model = "saved/model"
         let savedURL = URL(string: "https://saved.example/v1")!
         let credentials = RecordingResetCredentials(key: "saved-secret", for: savedURL)
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store, credentials: credentials))
         XCTAssertEqual(model.draftAPIKey, "saved-secret")
 
         let reset = Task { await model.reset() }
@@ -1156,21 +901,12 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testPartialResetDeletionClearsStaleDraftKeyAndShowsRetryMessage() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         store.providerURLString = "https://saved.example/v1"
         store.model = "saved/model"
         let savedURL = URL(string: "https://saved.example/v1")!
         let credentials = RecordingResetCredentials(key: "saved-secret", for: savedURL)
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store, credentials: credentials))
         XCTAssertEqual(model.draftAPIKey, "saved-secret")
 
         let reset = Task { await model.reset() }
@@ -1187,8 +923,6 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testDiscardRestoresAppliedSettingsAndCredential() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         store.providerURLString = "https://saved.example/v1"
         store.model = "saved/model"
@@ -1198,14 +932,7 @@ final class SettingsViewModelTests: XCTestCase {
             "saved-secret",
             for: URL(string: "https://saved.example/v1")!
         )
-        let model = SettingsViewModel(
-            store: store,
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store, credentials: credentials))
 
         model.draftProviderURL = "https://other.example/v1"
         model.draftModel = "other/model"
@@ -1223,13 +950,9 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testSuccessfulSaveAppliesSnapshotPreservesNewDraftAndBlocksDependentActions() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = ControlledSettingsCredentials()
-        let model = SettingsViewModel(store: store, credentials: credentials,
-                                      connectionChecker: RecordingConnectionChecker(),
-                                      loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        let model = makeModel(store: store, credentials: credentials)
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         await credentials.finishRead(0, key: nil)
@@ -1275,12 +998,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testLateInitialAndDiscardLoadsCannotReplaceNewDraft() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
-        let model = SettingsViewModel(store: SettingsStore(defaults: defaults), credentials: credentials,
-                                      connectionChecker: RecordingConnectionChecker(),
-                                      loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        let model = makeModel(credentials: credentials)
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         model.draftAPIKey = "new-draft"
@@ -1296,14 +1015,10 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testInvalidSaveKeepsPendingCredentialLoadAvailableAfterModelCorrection() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = ControlledSettingsCredentials()
         let checker = RecordingConnectionChecker()
-        let model = SettingsViewModel(store: store, credentials: credentials,
-                                      connectionChecker: checker,
-                                      loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        let model = makeModel(store: store, credentials: credentials, connectionChecker: checker)
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         model.draftModel = ""
@@ -1324,14 +1039,10 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testInitialAndDiscardLoadsSurviveUnrelatedDraftEditsForSameOrigin() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = ControlledSettingsCredentials()
         let checker = RecordingConnectionChecker()
-        let model = SettingsViewModel(store: store, credentials: credentials,
-                                      connectionChecker: checker,
-                                      loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        let model = makeModel(store: store, credentials: credentials, connectionChecker: checker)
         model.settingsDidAppear()
         for read in 0..<2 {
             guard await credentials.waitForReads(read + 1) else { return }
@@ -1356,12 +1067,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testPendingCredentialLoadDoesNotRestoreExplicitlyClearedDraftKey() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
-        let model = SettingsViewModel(store: SettingsStore(defaults: defaults), credentials: credentials,
-                                      connectionChecker: RecordingConnectionChecker(),
-                                      loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        let model = makeModel(credentials: credentials)
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         model.draftAPIKey = "typed-key"
@@ -1373,15 +1080,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testBeginShutdownCancelsActiveConnectionCheckAndDisablesNewChecks() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let checker = ControlledConnectionChecker()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: MemoryCredentialStore(),
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(connectionChecker: checker)
         model.draftAPIKey = "key"
         model.checkConnection()
         guard await waitForConnectionCallCount(1, checker: checker) else { return }
@@ -1400,18 +1100,9 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testNoOpDraftAssignmentsAndSavePreserveConnectionState() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let checker = RecordingConnectionChecker()
-        let model = SettingsViewModel(
-            store: store,
-            credentials: MemoryCredentialStore(),
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
-        model.settingsDidAppear()
-        await model.waitForInitialLoad()
+        let model = await loaded(makeModel(store: store, connectionChecker: checker))
 
         model.draftProviderURL = "https://saved.example/v1"
         model.draftModel = "saved/model"
@@ -1433,15 +1124,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testProviderURLChangeBindsUnboundKeyButNotBoundOrigin() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let checker = RecordingConnectionChecker()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: MemoryCredentialStore(),
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(connectionChecker: checker)
         model.draftProviderURL = "not a url"
         model.draftAPIKey = "draft-secret"
         model.draftProviderURL = "https://saved.example/v1"
@@ -1461,16 +1145,9 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testCheckConnectionWaitsForInFlightCredentialLoad() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
         let checker = RecordingConnectionChecker()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(credentials: credentials, connectionChecker: checker)
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
 
@@ -1488,16 +1165,9 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testDraftChangeWhileWaitingForLoadCancelsConnectionCheck() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
         let checker = RecordingConnectionChecker()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(credentials: credentials, connectionChecker: checker)
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
 
@@ -1514,15 +1184,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testCanCheckConnectionIsObservedWhenConnectionStateChanges() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let checker = ControlledConnectionChecker()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: MemoryCredentialStore(),
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(connectionChecker: checker)
         model.draftAPIKey = "key"
         let changed = Mutex(false)
         withObservationTracking {
@@ -1546,13 +1209,9 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testPendingCredentialLoadDoesNotFillKeyIntoDifferentProviderOrigin() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
         let checker = RecordingConnectionChecker()
-        let model = SettingsViewModel(store: SettingsStore(defaults: defaults), credentials: credentials,
-                                      connectionChecker: checker,
-                                      loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        let model = makeModel(credentials: credentials, connectionChecker: checker)
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         model.draftProviderURL = "https://other.example/v1"
@@ -1568,13 +1227,9 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testShutdownAndCancellationWaitForStartedSaveSnapshotApplication() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(defaults: defaults)
         let credentials = ControlledSettingsCredentials()
-        let model = SettingsViewModel(store: store, credentials: credentials,
-                                      connectionChecker: RecordingConnectionChecker(),
-                                      loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        let model = makeModel(store: store, credentials: credentials)
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         await credentials.finishRead(0, key: nil)
@@ -1603,12 +1258,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testDiscardInvalidatesStillPendingInitialLoad() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
-        let model = SettingsViewModel(store: SettingsStore(defaults: defaults), credentials: credentials,
-                                      connectionChecker: RecordingConnectionChecker(),
-                                      loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+        let model = makeModel(credentials: credentials)
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         model.discardDraftChanges()
@@ -1625,9 +1276,7 @@ final class SettingsViewModelTests: XCTestCase {
             defer { defaults.removePersistentDomain(forName: suiteName) }
             let store = SettingsStore(defaults: defaults)
             let credentials = ControlledSettingsCredentials()
-            let model = SettingsViewModel(store: store, credentials: credentials,
-                                          connectionChecker: RecordingConnectionChecker(),
-                                          loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
+            let model = makeModel(store: store, credentials: credentials)
             model.settingsDidAppear()
             guard await credentials.waitForReads(1) else { return }
             await credentials.finishRead(0, key: "original-key")
@@ -1668,12 +1317,7 @@ final class SettingsViewModelTests: XCTestCase {
             let (defaults, suiteName) = makeDefaults()
             defer { defaults.removePersistentDomain(forName: suiteName) }
             let credentials = ControlledSettingsCredentials()
-            let model = SettingsViewModel(
-                store: SettingsStore(defaults: defaults),
-                credentials: credentials,
-                connectionChecker: RecordingConnectionChecker(),
-                loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-            )
+            let model = makeModel(suite: defaults, credentials: credentials)
             let coordinator = PopoverCoordinator()
             bindPresentationLifecycle(coordinator, to: model)
             coordinator.page = .settings
@@ -1711,15 +1355,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testDelayedDiscardReadDoesNotRevealKeyAfterCancelAndReturn() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(credentials: credentials)
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         await credentials.finishRead(0, key: "saved-secret")
@@ -1749,15 +1386,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testDelayedSaveResetsVisibilityAndStaleCompletionLeavesReopenedSettingsIntact() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(credentials: credentials)
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         await credentials.finishRead(0, key: nil)
@@ -1800,15 +1430,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testStaleSaveCompletionLeavesHistoryIntact() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(credentials: credentials)
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         await credentials.finishRead(0, key: nil)
@@ -1840,15 +1463,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testContinuousSettingsPresentationClosesAfterSave() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(credentials: credentials)
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         await credentials.finishRead(0, key: nil)
@@ -1880,15 +1496,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testReturningToSettingsAfterDelayedReadRendersSecureAPIKeyField() async throws {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(credentials: credentials)
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         let coordinator = PopoverCoordinator()
@@ -1938,16 +1547,9 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testLoginItemErrorDescriptionReachesFeedbackWhileUnknownErrorsStayRedacted() {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let service = FakeSettingsLoginItemService()
         service.registerError = LoginItemError.foreignLaunchAgent
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: MemoryCredentialStore(),
-            connectionChecker: ControlledConnectionChecker(),
-            loginItem: LoginItemController(service: service)
-        )
+        let model = makeModel(connectionChecker: ControlledConnectionChecker(), loginItem: LoginItemController(service: service))
 
         model.setLoginItemEnabled(true)
         XCTAssertEqual(
@@ -1964,14 +1566,7 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testEndingSettingsPresentationClearsStaleSaveSuccessState() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: MemoryCredentialStore(),
-            connectionChecker: ControlledConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(connectionChecker: ControlledConnectionChecker())
         model.hideAPIKey()
         model.draftAPIKey = "fresh-secret"
         let saved = await model.save()
@@ -1983,15 +1578,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testSettingsReappearRetriesFailedInitialCredentialLoadAfterPopoverClose() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(credentials: credentials)
 
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
@@ -2027,16 +1615,9 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testReloadingKeyAfterLoadErrorClearsStaleConnectionFailure() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
         let checker = ControlledConnectionChecker()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: checker,
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(credentials: credentials, connectionChecker: checker)
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
         await credentials.failRead(0, with: CredentialStoreError.keychainFailure(-25293))
@@ -2063,15 +1644,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testSettingsReappearAfterLoadErrorDoesNotOverwriteUserDraft() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(credentials: credentials)
 
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
@@ -2092,15 +1666,8 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testSettingsReappearDoesNotDuplicateRetryWhileLoadOrSaveIsInFlight() async {
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let credentials = ControlledSettingsCredentials()
-        let model = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            connectionChecker: RecordingConnectionChecker(),
-            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
-        )
+        let model = makeModel(credentials: credentials)
 
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
@@ -2178,6 +1745,27 @@ final class SettingsViewModelTests: XCTestCase {
             "SecureField is shown for the API key while showsAPIKey is false",
             file: file,
             line: line
+        )
+    }
+
+    private func loaded(_ model: SettingsViewModel) async -> SettingsViewModel {
+        model.settingsDidAppear()
+        await model.waitForInitialLoad()
+        return model
+    }
+
+    private func makeModel(
+        store: SettingsStore? = nil,
+        suite: UserDefaults? = nil,
+        credentials: any AsyncCredentialStoring = MemoryCredentialStore(),
+        connectionChecker: any ConnectionChecking = RecordingConnectionChecker(),
+        loginItem: LoginItemController = LoginItemController(service: FakeSettingsLoginItemService())
+    ) -> SettingsViewModel {
+        SettingsViewModel(
+            store: store ?? SettingsStore(defaults: suite ?? defaults),
+            credentials: credentials,
+            connectionChecker: connectionChecker,
+            loginItem: loginItem
         )
     }
 
@@ -2356,13 +1944,37 @@ private actor RecordingEditorAPIClient: EditorAPIClient {
     }
 }
 
-private struct FailingSaveCredentialStore: AsyncCredentialStoring {
-    func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) throws {
-        throw APIError.transport(requestCode: "A1B2C3D4")
+private actor FailingCredentialStore: AsyncCredentialStoring {
+    enum Failure: Sendable {
+        case save
+        case initialRead
     }
 
-    func apiKey(for providerURL: URL) throws -> String? {
-        nil
+    private let failure: Failure
+    private var failedOnce = false
+
+    init(failure: Failure) {
+        self.failure = failure
+    }
+
+    func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) throws {
+        if failure == .save {
+            throw APIError.transport(requestCode: "A1B2C3D4")
+        }
+        operation.markStarted()
+    }
+
+    func apiKey(for providerURL: URL) async throws -> String? {
+        switch failure {
+        case .save:
+            return nil
+        case .initialRead:
+            if !failedOnce {
+                failedOnce = true
+                throw CredentialStoreError.keychainFailure(-25293)
+            }
+            return "stored-key"
+        }
     }
 
     func deleteAPIKey(operation: CredentialWriteOperation) throws {}
@@ -2489,24 +2101,6 @@ private actor RecordingResetCredentials: AsyncCredentialStoring {
     func recordedSaves() -> [SaveCall] {
         saves
     }
-}
-
-private actor FailingOnceCredentialStore: AsyncCredentialStoring {
-    private var failed = false
-
-    func apiKey(for providerURL: URL) async throws -> String? {
-        if !failed {
-            failed = true
-            throw CredentialStoreError.keychainFailure(-25293)
-        }
-        return "stored-key"
-    }
-
-    func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) throws {
-        operation.markStarted()
-    }
-
-    func deleteAPIKey(operation: CredentialWriteOperation) throws {}
 }
 
 private actor ControlledSettingsCredentials: AsyncCredentialStoring {

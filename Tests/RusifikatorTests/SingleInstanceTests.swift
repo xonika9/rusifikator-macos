@@ -234,19 +234,42 @@ final class InstanceLockTests: XCTestCase {
     }
 
     private static func waitForLockedMarker(on pipe: Pipe) -> Bool {
-        let handle = pipe.fileHandleForReading
+        let descriptor = pipe.fileHandleForReading.fileDescriptor
+        let flags = fcntl(descriptor, F_GETFL)
+        guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else {
+            return false
+        }
         var collected = Data()
         let deadline = Date().addingTimeInterval(20)
+        var buffer = [UInt8](repeating: 0, count: 4096)
 
         while Date() < deadline {
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                usleep(50_000)
-                continue
+            let remainingMilliseconds = Int32(
+                min(max(deadline.timeIntervalSinceNow * 1000, 0), 1000)
+            )
+            var pollDescriptor = pollfd(
+                fd: descriptor,
+                events: Int16(POLLIN),
+                revents: 0
+            )
+            let ready = poll(&pollDescriptor, 1, remainingMilliseconds)
+            if ready < 0 {
+                if errno == EINTR { continue }
+                return false
             }
-            collected.append(chunk)
-            if String(decoding: collected, as: UTF8.self).contains("locked") {
-                return true
+            if ready == 0 { continue }
+            let count = buffer.withUnsafeMutableBytes { bytes in
+                read(descriptor, bytes.baseAddress, bytes.count)
+            }
+            if count > 0 {
+                collected.append(buffer, count: count)
+                if String(decoding: collected, as: UTF8.self).contains("locked") {
+                    return true
+                }
+            } else if count == 0 {
+                return String(decoding: collected, as: UTF8.self).contains("locked")
+            } else if errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR {
+                return false
             }
         }
         return false

@@ -1732,6 +1732,23 @@ private final class LockedMessages: @unchecked Sendable {
 private final class LockedCancellationTask: @unchecked Sendable {
     private let lock = NSLock()
     private var task: Task<String, any Error>?
-    func store(_ task: Task<String, any Error>) { lock.withLock { self.task = task } }
-    func cancel() { lock.withLock { task }?.cancel() }
+    private var cancelled = false
+
+    func store(_ task: Task<String, any Error>) {
+        let shouldCancel = lock.withLock {
+            self.task = task
+            return cancelled
+        }
+        if shouldCancel {
+            task.cancel()
+        }
+    }
+
+    func cancel() {
+        let task = lock.withLock {
+            cancelled = true
+            return self.task
+        }
+        task?.cancel()
+    }
 }

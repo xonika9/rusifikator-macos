@@ -6,32 +6,18 @@ import XCTest
 @MainActor
 final class EditorResultSurfaceTests: XCTestCase {
     func testCompletionKeepsTextPositionAndScrollWhileEnablingFinalSelection() async throws {
-        _ = NSApplication.shared
         let api = ResultSurfaceAPI()
         let credentials = ResultSurfaceCredentials()
         let clipboard = RecordingClipboard()
-        let history = HistoryStore(persistence: EmptyHistoryPersistence())
-        let defaultsName = "rusifikator-result-surface-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        let settings = SettingsViewModel(
-            store: SettingsStore(defaults: defaults), credentials: credentials,
-            loginItem: LoginItemController(service: UnavailableLoginItemService())
-        )
-        let editor = EditorViewModel(apiClient: api, credentials: credentials, clipboard: clipboard, history: history)
-        let host = NSHostingView(rootView: EditorView(
-            editor: editor, history: history, settings: settings, openHistory: {}, openSettings: {}
-        ))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        window.contentView = host
+        let surface = try await makeEditorSurface(api: api, credentials: credentials, clipboard: clipboard)
         defer {
-            editor.cancel()
-            settings.beginShutdown()
-            window.contentView = nil
-            defaults.removePersistentDomain(forName: defaultsName)
+            surface.tearDown()
             Task { await api.finish("") }
         }
-        await history.waitForInitialLoad()
+        let editor = surface.editor
+        let host = surface.host
+        let window = surface.window
+        let history = surface.history
         let readsOnEditorOpen = await credentials.readCount()
         XCTAssertEqual(readsOnEditorOpen, 0)
         let body = (1...60).map { "Синтетическая строка \($0) для проверки результата." }.joined(separator: "\n")
@@ -76,36 +62,28 @@ final class EditorResultSurfaceTests: XCTestCase {
     }
 
     func testEditorTextPlaceholderCaretAndSelectionMeetContrastInBothAppearances() async throws {
-        _ = NSApplication.shared
         let credentials = ResultSurfaceCredentials()
         let history = HistoryStore(persistence: EmptyHistoryPersistence())
-        let defaultsName = "rusifikator-appearance-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        let settings = SettingsViewModel(
-            store: SettingsStore(defaults: defaults), credentials: credentials,
-            loginItem: LoginItemController(service: UnavailableLoginItemService())
-        )
+        let environment = try makeSurfaceEnvironment(credentials: credentials)
         await history.waitForInitialLoad()
-        await settings.waitForInitialLoad()
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        await environment.settings.waitForInitialLoad()
+        defer {
+            environment.settings.beginShutdown()
+            environment.defaults.removePersistentDomain(forName: environment.defaultsName)
+        }
 
         for name in [NSAppearance.Name.aqua, .darkAqua] {
-            let editor = EditorViewModel(apiClient: ResultSurfaceAPI(), credentials: credentials, history: history)
-            let host = NSHostingView(rootView: EditorView(
-                editor: editor, history: history, settings: settings, openHistory: {}, openSettings: {}
-            ))
-            let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
-                styleMask: .borderless,
-                backing: .buffered,
-                defer: false
+            let fixture = try await makeEditorSurface(
+                api: ResultSurfaceAPI(),
+                credentials: credentials,
+                history: history,
+                environment: environment,
+                waitForHistory: false,
+                waitForSettings: false,
+                appearance: NSAppearance(named: name)
             )
-            window.appearance = NSAppearance(named: name)
-            window.contentView = host
-            defer {
-                window.contentView = nil
-                settings.beginShutdown()
-            }
+            defer { fixture.tearDown(removeDefaults: false, shutdownSettings: false) }
+            let host = fixture.host
             host.layoutSubtreeIfNeeded()
 
             let textView = try XCTUnwrap(textViews(in: host).first)
@@ -158,35 +136,24 @@ final class EditorResultSurfaceTests: XCTestCase {
     }
 
     func testEditorGeometryAndClearAccessoryStayStableAcrossStates() async throws {
-        _ = NSApplication.shared
         let api = ResultSurfaceAPI()
         let credentials = ResultSurfaceCredentials()
         let clipboard = RecordingClipboard()
-        let history = HistoryStore(persistence: EmptyHistoryPersistence())
-        let defaultsName = "rusifikator-editor-geometry-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        let settings = SettingsViewModel(
-            store: SettingsStore(defaults: defaults), credentials: credentials,
-            loginItem: LoginItemController(service: UnavailableLoginItemService())
+        let surface = try await makeEditorSurface(
+            api: api,
+            credentials: credentials,
+            clipboard: clipboard,
+            emptySizingOptions: true
         )
-        let editor = EditorViewModel(apiClient: api, credentials: credentials, clipboard: clipboard, history: history)
-        let host = NSHostingView(rootView: EditorView(
-            editor: editor, history: history, settings: settings, openHistory: {}, openSettings: {}
-        ))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        host.sizingOptions = []
-        window.contentView = host
-        window.setContentSize(NSSize(width: 420, height: 500))
         defer {
-            editor.cancel()
-            settings.beginShutdown()
-            window.contentView = nil
-            defaults.removePersistentDomain(forName: defaultsName)
+            surface.tearDown()
             Task { await api.finish("") }
         }
-        await history.waitForInitialLoad()
-        await settings.waitForInitialLoad()
+        let editor = surface.editor
+        let host = surface.host
+        let window = surface.window
+        let settings = surface.settings
+        let history = surface.history
         host.layoutSubtreeIfNeeded()
 
         let container = try XCTUnwrap(textContainers(in: host).first)
@@ -256,32 +223,25 @@ final class EditorResultSurfaceTests: XCTestCase {
     }
 
     func testPrimaryActionDisabledWhileSettingsSaveButCancelRemainsAvailable() async throws {
-        _ = NSApplication.shared
         let api = ResultSurfaceAPI()
         let credentials = ResultSurfaceSaveCredentials()
-        let history = HistoryStore(persistence: EmptyHistoryPersistence())
+        let environment = try makeSurfaceEnvironment(credentials: credentials)
         let editor = EditorViewModel(
             apiClient: api,
             credentials: ResultSurfaceCredentials(),
             clipboard: RecordingClipboard(),
-            history: history
-        )
-        let defaultsName = "rusifikator-settings-save-state-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        let settings = SettingsViewModel(
-            store: SettingsStore(defaults: defaults),
-            credentials: credentials,
-            loginItem: LoginItemController(service: UnavailableLoginItemService())
+            history: HistoryStore(persistence: EmptyHistoryPersistence())
         )
         defer {
             editor.cancel()
-            settings.beginShutdown()
-            defaults.removePersistentDomain(forName: defaultsName)
+            environment.settings.beginShutdown()
+            environment.defaults.removePersistentDomain(forName: environment.defaultsName)
             Task {
                 await credentials.finishWrite()
                 await api.finish("")
             }
         }
+        let settings = environment.settings
         await settings.waitForInitialLoad()
         settings.draftAPIKey = "synthetic-key"
         let saveTask = Task { await settings.save() }
@@ -315,33 +275,18 @@ final class EditorResultSurfaceTests: XCTestCase {
     }
 
     func testStreamingPreviewDropsSelectionFocusAndCopyCommandsAfterCompletedResult() async throws {
-        _ = NSApplication.shared
         let api = ResultSurfaceAPI()
         let credentials = ResultSurfaceCredentials()
         let clipboard = RecordingClipboard()
-        let history = HistoryStore(persistence: EmptyHistoryPersistence())
-        let defaultsName = "rusifikator-result-transition-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        let settings = SettingsViewModel(
-            store: SettingsStore(defaults: defaults), credentials: credentials,
-            loginItem: LoginItemController(service: UnavailableLoginItemService())
-        )
-        let editor = EditorViewModel(apiClient: api, credentials: credentials, clipboard: clipboard, history: history)
-        let host = NSHostingView(rootView: EditorView(
-            editor: editor, history: history, settings: settings, openHistory: {}, openSettings: {}
-        ))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        window.contentView = host
+        let surface = try await makeEditorSurface(api: api, credentials: credentials, clipboard: clipboard)
         defer {
-            editor.cancel()
-            settings.beginShutdown()
-            window.contentView = nil
-            defaults.removePersistentDomain(forName: defaultsName)
+            surface.tearDown()
             Task { await api.finish("") }
         }
-        await history.waitForInitialLoad()
-        await settings.waitForInitialLoad()
+        let editor = surface.editor
+        let host = surface.host
+        let window = surface.window
+        let history = surface.history
 
         let firstResult = "Первый готовый результат."
         editor.source = "Первый исходник"
@@ -447,33 +392,18 @@ final class EditorResultSurfaceTests: XCTestCase {
     }
 
     func testStreamingUnicodeAppendsPreserveUTF16AttributesAndFinalSelection() async throws {
-        _ = NSApplication.shared
         let api = ResultSurfaceAPI()
         let credentials = ResultSurfaceCredentials()
         let clipboard = RecordingClipboard()
-        let history = HistoryStore(persistence: EmptyHistoryPersistence())
-        let defaultsName = "rusifikator-result-surface-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        let settings = SettingsViewModel(
-            store: SettingsStore(defaults: defaults), credentials: credentials,
-            loginItem: LoginItemController(service: UnavailableLoginItemService())
-        )
-        let editor = EditorViewModel(apiClient: api, credentials: credentials, clipboard: clipboard, history: history)
-        let host = NSHostingView(rootView: EditorView(
-            editor: editor, history: history, settings: settings, openHistory: {}, openSettings: {}
-        ))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        window.contentView = host
+        let surface = try await makeEditorSurface(api: api, credentials: credentials, clipboard: clipboard)
         defer {
-            editor.cancel()
-            settings.beginShutdown()
-            window.contentView = nil
-            defaults.removePersistentDomain(forName: defaultsName)
+            surface.tearDown()
             Task { await api.finish("") }
         }
-        await history.waitForInitialLoad()
-        await settings.waitForInitialLoad()
+        let editor = surface.editor
+        let host = surface.host
+        let window = surface.window
+        let history = surface.history
         editor.source = "Вымышленный исходник"
         editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture", partialPreviewEnabled: true)
         await waitForRequest(api)
@@ -523,33 +453,16 @@ final class EditorResultSurfaceTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        _ = NSApplication.shared
         let api = ResultSurfaceAPI()
         let credentials = ResultSurfaceCredentials()
         let clipboard = RecordingClipboard()
-        let history = HistoryStore(persistence: EmptyHistoryPersistence())
-        let defaultsName = "rusifikator-result-surface-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        let settings = SettingsViewModel(
-            store: SettingsStore(defaults: defaults), credentials: credentials,
-            loginItem: LoginItemController(service: UnavailableLoginItemService())
-        )
-        let editor = EditorViewModel(apiClient: api, credentials: credentials, clipboard: clipboard, history: history)
-        let host = NSHostingView(rootView: EditorView(
-            editor: editor, history: history, settings: settings, openHistory: {}, openSettings: {}
-        ))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        window.contentView = host
+        let surface = try await makeEditorSurface(api: api, credentials: credentials, clipboard: clipboard)
         defer {
-            editor.cancel()
-            settings.beginShutdown()
-            window.contentView = nil
-            defaults.removePersistentDomain(forName: defaultsName)
+            surface.tearDown()
             Task { await api.finish("") }
         }
-        await history.waitForInitialLoad()
-        await settings.waitForInitialLoad()
+        let editor = surface.editor
+        let host = surface.host
         let body = (1...60).map { "Синтетическая строка \($0) для проверки результата." }.joined(separator: "\n")
             + "\nКонец с эмодзи 😀 и e\u{0301}."
         let previewText = "\"\(body)\"" + "\n\n\n\n"
@@ -622,6 +535,86 @@ final class EditorResultSurfaceTests: XCTestCase {
         }
     }
 
+    private func makeEditorSurface(
+        api: ResultSurfaceAPI,
+        credentials: any AsyncCredentialStoring,
+        editorCredentials: (any AsyncCredentialStoring)? = nil,
+        clipboard: RecordingClipboard = RecordingClipboard(),
+        history: HistoryStore = HistoryStore(persistence: EmptyHistoryPersistence()),
+        environment: SurfaceEnvironment? = nil,
+        waitForHistory: Bool = true,
+        waitForSettings: Bool = true,
+        emptySizingOptions: Bool = false,
+        appearance: NSAppearance? = nil
+    ) async throws -> EditorSurfaceFixture {
+        _ = NSApplication.shared
+        let resolved: SurfaceEnvironment
+        if let environment {
+            resolved = environment
+        } else {
+            resolved = try makeSurfaceEnvironment(credentials: credentials)
+        }
+        let editor = EditorViewModel(
+            apiClient: api,
+            credentials: editorCredentials ?? credentials,
+            clipboard: clipboard,
+            history: history
+        )
+        let host = NSHostingView(rootView: EditorView(
+            editor: editor,
+            history: history,
+            settings: resolved.settings,
+            openHistory: {},
+            openSettings: {}
+        ))
+        if emptySizingOptions {
+            host.sizingOptions = []
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = appearance
+        window.contentView = host
+        if emptySizingOptions {
+            window.setContentSize(NSSize(width: 420, height: 500))
+        }
+        if waitForHistory {
+            await history.waitForInitialLoad()
+        }
+        if waitForSettings {
+            await resolved.settings.waitForInitialLoad()
+        }
+        return EditorSurfaceFixture(
+            defaultsName: resolved.defaultsName,
+            defaults: resolved.defaults,
+            settings: resolved.settings,
+            editor: editor,
+            host: host,
+            window: window,
+            history: history
+        )
+    }
+
+    private func makeSurfaceEnvironment(
+        credentials: any AsyncCredentialStoring
+    ) throws -> SurfaceEnvironment {
+        let defaultsName = "rusifikator-surface-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        let settings = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            loginItem: LoginItemController(service: UnavailableLoginItemService())
+        )
+        return SurfaceEnvironment(
+            defaultsName: defaultsName,
+            defaults: defaults,
+            settings: settings
+        )
+    }
+
     private func textViews(in view: NSView) -> [NSTextView] {
         (view as? NSTextView).map { [$0] } ?? view.subviews.flatMap { textViews(in: $0) }
     }
@@ -689,6 +682,35 @@ final class EditorResultSurfaceTests: XCTestCase {
         } while ContinuousClock.now < deadline
         XCTFail("Native result surface did not reach the expected state")
         throw CancellationError()
+    }
+}
+
+@MainActor
+private struct SurfaceEnvironment {
+    let defaultsName: String
+    let defaults: UserDefaults
+    let settings: SettingsViewModel
+}
+
+@MainActor
+private struct EditorSurfaceFixture {
+    let defaultsName: String
+    let defaults: UserDefaults
+    let settings: SettingsViewModel
+    let editor: EditorViewModel
+    let host: NSHostingView<EditorView>
+    let window: NSWindow
+    let history: HistoryStore
+
+    func tearDown(removeDefaults: Bool = true, shutdownSettings: Bool = true) {
+        editor.cancel()
+        if shutdownSettings {
+            settings.beginShutdown()
+        }
+        window.contentView = nil
+        if removeDefaults {
+            defaults.removePersistentDomain(forName: defaultsName)
+        }
     }
 }
 

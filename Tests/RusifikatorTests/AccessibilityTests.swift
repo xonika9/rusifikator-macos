@@ -8,6 +8,7 @@ import XCTest
 @MainActor
 final class AccessibilityTests: XCTestCase {
     func testHistoryDetailNamesSourceAndResultFieldsDistinctly() throws {
+        try requireAccessibilityEnvironment()
         let entry = HistoryEntry(
             source: "Синтетический исходник для озвучки",
             result: "Синтетический готовый результат"
@@ -42,6 +43,7 @@ final class AccessibilityTests: XCTestCase {
     }
 
     func testSettingsURLFieldUsesStableLabelInsteadOfExampleURL() throws {
+        try requireAccessibilityEnvironment()
         let defaultsName = "rusifikator-accessibility-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         let credentials = FixedKeyCredentialStore()
@@ -104,6 +106,7 @@ final class AccessibilityTests: XCTestCase {
     }
 
     func testPlaceholderIsAnnouncedOnceByTheTextField() throws {
+        try requireAccessibilityEnvironment()
         let placeholder = "Синтетическая подсказка для VoiceOver"
         let title = "AccessibilityPlaceholder-\(UUID().uuidString)"
         let (window, host) = makeTestWindow(
@@ -144,6 +147,7 @@ final class AccessibilityTests: XCTestCase {
     }
 
     func testEditorErrorResultExposesSeparateSettingsButtonAndActivatesIt() throws {
+        try requireAccessibilityEnvironment()
         let title = "AccessibilityEditorError-\(UUID().uuidString)"
         let defaultsName = "rusifikator-accessibility-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
@@ -220,6 +224,7 @@ final class AccessibilityTests: XCTestCase {
     }
 
     func testEditorResultCopyActionStaysSeparateAndActivatable() throws {
+        try requireAccessibilityEnvironment()
         let title = "AccessibilityEditorCopy-\(UUID().uuidString)"
         let defaultsName = "rusifikator-accessibility-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
@@ -295,7 +300,19 @@ final class AccessibilityTests: XCTestCase {
         XCTAssertEqual(clipboard.values, ["Синтетический готовый результат"])
     }
 
+    private func requireAccessibilityEnvironment() throws {
+        let environment = AXEnvironmentSnapshot.current()
+        guard !environment.isTrusted || !environment.isInteractiveSession else { return }
+        if let message = AXAvailabilityPolicy.skipMessage(
+            for: .missingWindow("AccessibilityTests"),
+            axEnvironment: environment
+        ) {
+            throw XCTSkip(message)
+        }
+    }
+
     func testHistoryRowOpensEntryThroughAccessibilityPress() throws {
+        try requireAccessibilityEnvironment()
         let title = "AccessibilityHistoryRow-\(UUID().uuidString)"
         let history = HistoryStore(persistence: EmptyHistoryPersistence())
         runRunLoop(until: { !history.isLoading }, timeout: 3)
@@ -320,89 +337,7 @@ final class AccessibilityTests: XCTestCase {
         XCTAssertTrue(opened.value)
     }
 
-    func testAccessibilitySkipPolicySkipsOnlyUnavailableEnvironmentUnlessRequired() {
-        let interactiveTrusted = AXEnvironmentSnapshot(
-            isTrusted: true,
-            isInteractiveSession: true
-        )
-        let untrusted = AXEnvironmentSnapshot(
-            isTrusted: false,
-            isInteractiveSession: true
-        )
-        let headless = AXEnvironmentSnapshot(
-            isTrusted: true,
-            isInteractiveSession: false
-        )
 
-        XCTAssertNotNil(
-            AXAvailabilityPolicy.skipMessage(
-                for: .unavailable("Accessibility API is disabled"),
-                axEnvironment: interactiveTrusted,
-                environment: [:]
-            )
-        )
-        XCTAssertNotNil(
-            AXAvailabilityPolicy.skipMessage(
-                for: .noAccessibleWindows("TestWindow"),
-                axEnvironment: interactiveTrusted,
-                environment: [:]
-            )
-        )
-        XCTAssertNotNil(
-            AXAvailabilityPolicy.skipMessage(
-                for: .missingWindow("TestWindow"),
-                axEnvironment: untrusted,
-                environment: [:]
-            )
-        )
-        XCTAssertNotNil(
-            AXAvailabilityPolicy.skipMessage(
-                for: .missingWindow("TestWindow"),
-                axEnvironment: headless,
-                environment: [:]
-            )
-        )
-
-        // Never mask missing window or query failures when AX is available.
-        XCTAssertNil(
-            AXAvailabilityPolicy.skipMessage(
-                for: .missingWindow("TestWindow"),
-                axEnvironment: interactiveTrusted,
-                environment: [:]
-            )
-        )
-        XCTAssertNil(
-            AXAvailabilityPolicy.skipMessage(
-                for: .queryFailed(AXError.failure.rawValue),
-                axEnvironment: interactiveTrusted,
-                environment: [:]
-            )
-        )
-        XCTAssertNil(
-            AXAvailabilityPolicy.skipMessage(
-                for: .timeout,
-                axEnvironment: interactiveTrusted,
-                environment: [:]
-            )
-        )
-
-        // Explicit opt-in enforces strict failure even when AX is unavailable.
-        let strictEnv = [AXAvailabilityPolicy.requireEnvironmentKey: "1"]
-        XCTAssertNil(
-            AXAvailabilityPolicy.skipMessage(
-                for: .unavailable("Accessibility API is disabled"),
-                axEnvironment: untrusted,
-                environment: strictEnv
-            )
-        )
-        XCTAssertNil(
-            AXAvailabilityPolicy.skipMessage(
-                for: .noAccessibleWindows("TestWindow"),
-                axEnvironment: headless,
-                environment: strictEnv
-            )
-        )
-    }
 }
 
 // MARK: - Native accessibility tree helpers

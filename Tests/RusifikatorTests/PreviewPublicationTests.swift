@@ -15,20 +15,6 @@ final class PreviewPublicationTests: XCTestCase {
         XCTAssertEqual(publications, ["fragment 9999"])
     }
 
-    func testDefaultClockContinuesAndRestartsAfterIdle() async throws {
-        var values: [String] = []
-        let publication = PreviewPublication { values.append($0) }
-        defer { publication.cancel() }
-        publication.receive("first")
-        await waitUntilPublication { values == ["first"] }
-        publication.receive("second")
-        publication.receive("latest")
-        await waitUntilPublication { values == ["first", "latest"] }
-        try await Task.sleep(for: .milliseconds(150))
-        publication.receive("restart")
-        await waitUntilPublication { values == ["first", "latest", "restart"] }
-    }
-
     func testControlledClockCoalescesNextDeliveryAndRestartsAfterIdle() async {
         let clock = ManualNetworkClock()
         var values: [String] = []

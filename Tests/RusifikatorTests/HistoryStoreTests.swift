@@ -6,9 +6,18 @@ import XCTest
 
 @MainActor
 final class HistoryStoreTests: XCTestCase {
+    nonisolated(unsafe) private var temporaryDirectories: [URL] = []
+
+    override func tearDown() {
+        for directory in temporaryDirectories {
+            try? FileManager.default.removeItem(at: directory)
+        }
+        temporaryDirectories.removeAll()
+        super.tearDown()
+    }
+
     func testRecordsOnlyFiveNewestEntriesAndPersistsThem() async throws {
         let fileURL = temporaryFileURL()
-        defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
         let store = HistoryStore(fileURL: fileURL)
 
         for index in 1...6 {
@@ -35,7 +44,6 @@ final class HistoryStoreTests: XCTestCase {
 
     func testClearRemovesEntriesFromMemoryAndDisk() async throws {
         let fileURL = temporaryFileURL()
-        defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
         let store = HistoryStore(fileURL: fileURL)
         store.record(source: "Исходник", result: "Результат")
         await store.flushPendingPersistence()
@@ -50,7 +58,6 @@ final class HistoryStoreTests: XCTestCase {
 
     func testCorruptedFileLoadsAsEmptyAndCanBeReplaced() async throws {
         let fileURL = temporaryFileURL()
-        defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
         try FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
@@ -75,7 +82,6 @@ final class HistoryStoreTests: XCTestCase {
 
     func testMissingFileFinishesLoadWithoutErrorAndPersistsNewEntry() async throws {
         let fileURL = temporaryFileURL()
-        defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
         let store = HistoryStore(fileURL: fileURL)
         await store.waitForInitialLoad()
 
@@ -94,29 +100,13 @@ final class HistoryStoreTests: XCTestCase {
     }
 
     func testTransientLoadFailureKeepsNewEntriesAndRetriesWithoutWriting() async throws {
-        let olderEntry1 = HistoryEntry(
-            source: "Старый исходник 1",
-            result: "Старый результат 1",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
+        let olderEntry1 = entry("Старый исходник 1", "Старый результат 1", at: 1)
         let olderEntries = [
             olderEntry1,
-            HistoryEntry(
-                source: "Старый исходник 2",
-                result: "Старый результат 2",
-                createdAt: Date(timeIntervalSince1970: 2)
-            ),
+            entry("Старый исходник 2", "Старый результат 2", at: 2),
             olderEntry1,
-            HistoryEntry(
-                source: "Старый исходник 3",
-                result: "Старый результат 3",
-                createdAt: Date(timeIntervalSince1970: 3)
-            ),
-            HistoryEntry(
-                source: "Старый исходник 4",
-                result: "Старый результат 4",
-                createdAt: Date(timeIntervalSince1970: 4)
-            )
+            entry("Старый исходник 3", "Старый результат 3", at: 3),
+            entry("Старый исходник 4", "Старый результат 4", at: 4)
         ]
         let persistence = ControlledHistoryPersistence(entries: olderEntries)
         await persistence.failLoadCalls([1, 2])
@@ -192,16 +182,11 @@ final class HistoryStoreTests: XCTestCase {
 
     func testRecordDuringInitialLoadMergesWithExistingHistory() async throws {
         let fileURL = temporaryFileURL()
-        defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
         try FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        let existing = HistoryEntry(
-            source: "Старый исходник",
-            result: "Старый результат",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
+        let existing = entry("Старый исходник", "Старый результат", at: 1)
         try JSONEncoder().encode([existing]).write(to: fileURL)
 
         let store = HistoryStore(fileURL: fileURL)
@@ -222,11 +207,7 @@ final class HistoryStoreTests: XCTestCase {
     }
 
     func testClearPreservesEntriesRecordedWhileDiskWriteIsPending() async throws {
-        let oldEntry = HistoryEntry(
-            source: "Старый исходник",
-            result: "Старый результат",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
+        let oldEntry = entry("Старый исходник", "Старый результат", at: 1)
         let persistence = ControlledHistoryPersistence(entries: [oldEntry])
         await persistence.blockPersistCalls([1])
         let store = HistoryStore(persistence: persistence)
@@ -281,11 +262,7 @@ final class HistoryStoreTests: XCTestCase {
     }
 
     func testFailedClearRetryPersistsEmptySnapshotAndCompletesClear() async {
-        let oldEntry = HistoryEntry(
-            source: "Старый исходник",
-            result: "Старый результат",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
+        let oldEntry = entry("Старый исходник", "Старый результат", at: 1)
         let persistence = ControlledHistoryPersistence(entries: [oldEntry])
         await persistence.failPersistCalls([1])
         let store = HistoryStore(persistence: persistence)
@@ -317,11 +294,7 @@ final class HistoryStoreTests: XCTestCase {
     }
 
     func testSuccessfulRecordPersistencePreservesFailedClearRetry() async {
-        let oldEntry = HistoryEntry(
-            source: "Старый исходник",
-            result: "Старый результат",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
+        let oldEntry = entry("Старый исходник", "Старый результат", at: 1)
         let persistence = ControlledHistoryPersistence(entries: [oldEntry])
         await persistence.failPersistCalls([1])
         let store = HistoryStore(persistence: persistence)
@@ -345,6 +318,8 @@ final class HistoryStoreTests: XCTestCase {
         store.retryPersistence()
         await store.flushPendingPersistence()
 
+        let retrySnapshot = await persistence.persistedSnapshot(forCall: 3)
+        XCTAssertEqual(retrySnapshot.map(\.source), ["Новый исходник"])
         XCTAssertEqual(store.entries.map(\.source), ["Новый исходник"])
         let persistedSources = await persistence.persistedEntries().map(\.source)
         XCTAssertEqual(persistedSources, ["Новый исходник"])
@@ -352,16 +327,8 @@ final class HistoryStoreTests: XCTestCase {
     }
 
     func testFailedClearRetryPreservesEntryRecordedWhileClearWriteIsPending() async throws {
-        let oldEntry = HistoryEntry(
-            source: "Старый исходник",
-            result: "Старый результат",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
-        let newEntry = HistoryEntry(
-            source: "Новый исходник",
-            result: "Новый результат",
-            createdAt: Date(timeIntervalSince1970: 2)
-        )
+        let oldEntry = entry("Старый исходник", "Старый результат", at: 1)
+        let newEntry = entry("Новый исходник", "Новый результат", at: 2)
         let persistence = ControlledHistoryPersistence(entries: [oldEntry])
         await persistence.blockPersistCalls([1, 2])
         await persistence.failPersistCalls([1])
@@ -399,11 +366,7 @@ final class HistoryStoreTests: XCTestCase {
     }
 
     func testSecondClearAfterRecordClearsNewerEntryAndKeepsLaterRecord() async throws {
-        let oldEntry = HistoryEntry(
-            source: "Старый исходник",
-            result: "Старый результат",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
+        let oldEntry = entry("Старый исходник", "Старый результат", at: 1)
         let persistence = ControlledHistoryPersistence(entries: [oldEntry])
         await persistence.blockPersistCalls([1, 3])
         let store = HistoryStore(persistence: persistence)
@@ -545,11 +508,7 @@ final class HistoryStoreTests: XCTestCase {
     }
 
     func testFlushWaitsWhileClearOwesCorrectivePersistence() async throws {
-        let oldEntry = HistoryEntry(
-            source: "Старый исходник",
-            result: "Старый результат",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
+        let oldEntry = entry("Старый исходник", "Старый результат", at: 1)
         let persistence = ControlledHistoryPersistence(entries: [oldEntry])
         await persistence.blockPersistCalls([1, 3])
         let store = HistoryStore(persistence: persistence)
@@ -592,11 +551,7 @@ final class HistoryStoreTests: XCTestCase {
     }
 
     func testCorrectiveClearFailureThrowsAndRetriesExactSnapshot() async {
-        let oldEntry = HistoryEntry(
-            source: "Старый исходник",
-            result: "Старый результат",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
+        let oldEntry = entry("Старый исходник", "Старый результат", at: 1)
         let persistence = ControlledHistoryPersistence(entries: [oldEntry])
         await persistence.blockPersistCalls([1])
         await persistence.failPersistCalls([3])
@@ -644,7 +599,6 @@ final class HistoryStoreTests: XCTestCase {
     func testHistoryFilesUseOwnerOnlyPermissionsBeforeWriteAcrossCreateReplaceAndClear() async throws {
         let fileURL = temporaryFileURL()
         let directoryURL = fileURL.deletingLastPathComponent()
-        defer { try? FileManager.default.removeItem(at: directoryURL) }
         try FileManager.default.createDirectory(
             at: directoryURL,
             withIntermediateDirectories: true
@@ -735,7 +689,6 @@ final class HistoryStoreTests: XCTestCase {
     func testPersistFailureBeforeReplacementPreservesPriorHistoryAndCleansUpTemporaryFile() async throws {
         let fileURL = temporaryFileURL()
         let directoryURL = fileURL.deletingLastPathComponent()
-        defer { try? FileManager.default.removeItem(at: directoryURL) }
         try FileManager.default.createDirectory(
             at: directoryURL,
             withIntermediateDirectories: true
@@ -744,11 +697,7 @@ final class HistoryStoreTests: XCTestCase {
             [.posixPermissions: 0o755],
             ofItemAtPath: directoryURL.path
         )
-        let oldEntry = HistoryEntry(
-            source: "Старый исходник",
-            result: "Старый результат",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
+        let oldEntry = entry("Старый исходник", "Старый результат", at: 1)
         try JSONEncoder().encode([oldEntry]).write(to: fileURL)
         try FileManager.default.setAttributes(
             [.posixPermissions: 0o600],
@@ -804,7 +753,6 @@ final class HistoryStoreTests: XCTestCase {
     func testStaleGenerationDoesNotReplaceExistingHistory() async throws {
         let fileURL = temporaryFileURL()
         let directoryURL = fileURL.deletingLastPathComponent()
-        defer { try? FileManager.default.removeItem(at: directoryURL) }
         let persistence = HistoryPersistence(fileURL: fileURL)
         let current = HistoryEntry(
             source: "Текущий исходник",
@@ -827,45 +775,8 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(filePermissions(at: directoryURL), 0o700)
     }
 
-    func testFailedClearRetryNeverWritesEmptySnapshotOverSavedNewEntry() async throws {
-        let oldEntry = HistoryEntry(
-            source: "Старый исходник",
-            result: "Старый результат",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
-        let persistence = ControlledHistoryPersistence(entries: [oldEntry])
-        await persistence.failPersistCalls([1])
-        let store = HistoryStore(persistence: persistence)
-        await store.waitForInitialLoad()
-
-        do {
-            try await store.clear()
-            XCTFail("Expected initial clear to fail")
-        } catch {}
-
-        store.record(
-            source: "Новый исходник",
-            result: "Новый результат",
-            createdAt: Date(timeIntervalSince1970: 2)
-        )
-        await store.flushPendingPersistence()
-
-        store.retryPersistence()
-        await store.flushPendingPersistence()
-
-        let retrySnapshot = await persistence.persistedSnapshot(forCall: 3)
-        XCTAssertEqual(retrySnapshot.map(\.source), ["Новый исходник"])
-        let persistedSources = await persistence.persistedEntries().map(\.source)
-        XCTAssertEqual(persistedSources, ["Новый исходник"])
-        XCTAssertNil(store.persistenceErrorMessage)
-    }
-
     func testCanClearStaysDisabledUntilInitialLoadResolves() async {
-        let stored = HistoryEntry(
-            source: "Сохранённый",
-            result: "Результат",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
+        let stored = entry("Сохранённый", "Результат", at: 1)
         let persistence = ControlledHistoryPersistence(entries: [stored])
         await persistence.failLoadCalls([1])
         let store = HistoryStore(persistence: persistence)
@@ -884,8 +795,6 @@ final class HistoryStoreTests: XCTestCase {
 
     func testUnreadableDirectoryAtHistoryPathFailsLoadWithoutOverwriting() async throws {
         let fileURL = temporaryFileURL()
-        let directoryURL = fileURL.deletingLastPathComponent()
-        defer { try? FileManager.default.removeItem(at: directoryURL) }
         try FileManager.default.createDirectory(
             at: fileURL,
             withIntermediateDirectories: true
@@ -910,11 +819,7 @@ final class HistoryStoreTests: XCTestCase {
     }
 
     func testSuccessfulInitialLoadRetryWithNoNewEntriesRestoresWithoutPersisting() async {
-        let stored = HistoryEntry(
-            source: "Сохранённый",
-            result: "Результат",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
+        let stored = entry("Сохранённый", "Результат", at: 1)
         let persistence = ControlledHistoryPersistence(entries: [stored])
         await persistence.failLoadCalls([1])
         let store = HistoryStore(persistence: persistence)
@@ -1004,11 +909,7 @@ final class HistoryStoreTests: XCTestCase {
     }
 
     func testAcceptedClearCompletesWhenShutdownStartsDuringRetry() async throws {
-        let oldEntry = HistoryEntry(
-            source: "Старый исходник",
-            result: "Старый результат",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
+        let oldEntry = entry("Старый исходник", "Старый результат", at: 1)
         let persistence = ControlledHistoryPersistence(entries: [oldEntry])
         await persistence.failPersistCalls([1])
         let store = HistoryStore(persistence: persistence)
@@ -1033,16 +934,8 @@ final class HistoryStoreTests: XCTestCase {
     }
 
     func testRetryAfterCorrectiveClearWritesCurrentEntriesInsteadOfStaleSnapshot() async throws {
-        let oldEntry = HistoryEntry(
-            source: "Старый исходник",
-            result: "Старый результат",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
-        let newEntry = HistoryEntry(
-            source: "Новый исходник",
-            result: "Новый результат",
-            createdAt: Date(timeIntervalSince1970: 2)
-        )
+        let oldEntry = entry("Старый исходник", "Старый результат", at: 1)
+        let newEntry = entry("Новый исходник", "Новый результат", at: 2)
         let persistence = ControlledHistoryPersistence(entries: [oldEntry])
         await persistence.blockPersistCalls([1])
         await persistence.failPersistCalls([3])
@@ -1085,9 +978,18 @@ final class HistoryStoreTests: XCTestCase {
     }
 
     private func temporaryFileURL() -> URL {
-        FileManager.default.temporaryDirectory
+        let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("RusifikatorTests-\(UUID().uuidString)", isDirectory: true)
-            .appendingPathComponent("history.json")
+        temporaryDirectories.append(directory)
+        return directory.appendingPathComponent("history.json")
+    }
+
+    private func entry(_ source: String, _ result: String, at time: TimeInterval) -> HistoryEntry {
+        HistoryEntry(
+            source: source,
+            result: result,
+            createdAt: Date(timeIntervalSince1970: time)
+        )
     }
 
 }

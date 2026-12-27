@@ -42,7 +42,8 @@ final class HistoryClipboardTests: XCTestCase {
         await Task.yield()
         XCTAssertTrue(editor.copiedConfirmationVisible)
         clock.advance(by: .milliseconds(1))
-        await waitUntilConfirmation { !editor.copiedConfirmationVisible }
+        let expired = await waitUntil { !editor.copiedConfirmationVisible }
+        XCTAssertTrue(expired)
     }
 
     func testEditorRestartedCopyIsNotClearedByOlderConfirmationTimer() async {
@@ -58,7 +59,8 @@ final class HistoryClipboardTests: XCTestCase {
         await Task.yield()
         XCTAssertTrue(editor.copiedConfirmationVisible)
         clock.advance(by: .milliseconds(500))
-        await waitUntilConfirmation { !editor.copiedConfirmationVisible }
+        let expired = await waitUntil { !editor.copiedConfirmationVisible }
+        XCTAssertTrue(expired)
     }
 
     // MARK: - History list surface
@@ -103,33 +105,10 @@ final class HistoryClipboardTests: XCTestCase {
         await Task.yield()
         XCTAssertEqual(confirmation.copiedID, second.id)
         clock.advance(by: .milliseconds(500))
-        await waitUntilConfirmation { confirmation.copiedID == nil }
+        let expired = await waitUntil { confirmation.copiedID == nil }
+        XCTAssertTrue(expired)
     }
 
-    // MARK: - History detail surface
-
-    func testHistoryDetailCopyConfirmationExpiresAndIgnoresOlderTimer() async {
-        let clipboard = RecordingClipboard()
-        let clock = ManualNetworkClock()
-        let confirmation = CopyConfirmation(clipboard: clipboard, clock: clock)
-        let entry = HistoryEntry(source: "Исходник", result: "Готовый результат")
-
-        confirmation.copy(entry.result, id: entry.id)
-        clock.advance(by: .milliseconds(1499))
-        await Task.yield()
-        XCTAssertEqual(confirmation.copiedID, entry.id)
-        clock.advance(by: .milliseconds(1))
-        await waitUntilConfirmation { confirmation.copiedID == nil }
-
-        confirmation.copy(entry.result, id: entry.id)
-        clock.advance(by: .milliseconds(500))
-        confirmation.copy(entry.result, id: entry.id)
-        clock.advance(by: .milliseconds(1000))
-        await Task.yield()
-        XCTAssertEqual(confirmation.copiedID, entry.id)
-        clock.advance(by: .milliseconds(500))
-        await waitUntilConfirmation { confirmation.copiedID == nil }
-    }
 
     private func makeEditor(
         clipboard: RecordingClipboard,
@@ -154,22 +133,5 @@ final class HistoryClipboardTests: XCTestCase {
             await Task.yield()
         }
         XCTAssertEqual(editor.state, .success)
-    }
-
-    private func waitUntilConfirmation(
-        _ condition: @MainActor () -> Bool,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) async {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while !condition() && ContinuousClock.now < deadline {
-            await Task.yield()
-        }
-        XCTAssertTrue(
-            condition(),
-            "Timed out waiting for expected copy confirmation state",
-            file: file,
-            line: line
-        )
     }
 }

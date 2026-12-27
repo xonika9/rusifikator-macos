@@ -438,7 +438,7 @@ final class EditorViewModelTests: XCTestCase {
         )
     }
 
-    func testErrorAndCancelledMarkersAreClearedTogetherWithTheText() async {
+    func testErrorMarkerIsClearedTogetherWithTheText() async {
         let client = ControlledEditorAPIClient()
         let clock = TestClock()
         let model = makeModel(client: client, clock: clock)

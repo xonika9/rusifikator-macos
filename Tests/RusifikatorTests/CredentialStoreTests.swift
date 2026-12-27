@@ -8,7 +8,6 @@ final class CredentialStoreTests: XCTestCase {
 
     static func shouldUseLiveKeychain(environment: [String: String]) -> Bool {
         environment["RUSIFIKATOR_TEST_LIVE_KEYCHAIN"] == "1"
-            && environment["RUSIFIKATOR_TEST_IN_MEMORY_KEYCHAIN"] != "1"
     }
 
     override func setUpWithError() throws {
@@ -28,28 +27,6 @@ final class CredentialStoreTests: XCTestCase {
     override func tearDownWithError() throws {
         try store.deleteAPIKey()
         store = nil
-    }
-
-    func testKeychainSelectionDefaultsToInMemoryAndKeepsInMemoryOverridePrecedence() {
-        XCTAssertFalse(Self.shouldUseLiveKeychain(environment: [:]))
-        XCTAssertFalse(
-            Self.shouldUseLiveKeychain(
-                environment: ["RUSIFIKATOR_TEST_IN_MEMORY_KEYCHAIN": "1"]
-            )
-        )
-        XCTAssertTrue(
-            Self.shouldUseLiveKeychain(
-                environment: ["RUSIFIKATOR_TEST_LIVE_KEYCHAIN": "1"]
-            )
-        )
-        XCTAssertFalse(
-            Self.shouldUseLiveKeychain(
-                environment: [
-                    "RUSIFIKATOR_TEST_LIVE_KEYCHAIN": "1",
-                    "RUSIFIKATOR_TEST_IN_MEMORY_KEYCHAIN": "1"
-                ]
-            )
-        )
     }
 
     func testKeychainCreatesReadsUpdatesAndDeletesKey() throws {
