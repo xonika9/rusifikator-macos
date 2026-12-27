@@ -102,6 +102,10 @@ final class EditorViewModel {
         copyConfirmation.copiedID != nil
     }
 
+    var copyErrorMessage: String? {
+        copyConfirmation.failureMessage
+    }
+
     @ObservationIgnored
     private let credentials: any AsyncCredentialStoring
 

@@ -5,8 +5,10 @@ import Observation
 @MainActor
 final class CopyConfirmation {
     private static let displayDuration: Duration = .seconds(1.5)
+    static let failedCopyMessage = "Не удалось скопировать текст в буфер обмена. Попробуй ещё раз."
 
     private(set) var copiedID: UUID?
+    private(set) var failureMessage: String?
 
     @ObservationIgnored
     private let clipboard: any ClipboardService
@@ -32,8 +34,10 @@ final class CopyConfirmation {
     func copy(_ text: String, id: UUID = UUID()) -> Bool {
         guard clipboard.copy(text) else {
             clear()
+            failureMessage = Self.failedCopyMessage
             return false
         }
+        failureMessage = nil
         copiedID = id
         confirmationTask?.cancel()
         let token = UUID()
@@ -59,5 +63,6 @@ final class CopyConfirmation {
         confirmationTask = nil
         confirmationToken = nil
         copiedID = nil
+        failureMessage = nil
     }
 }

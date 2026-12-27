@@ -32,3 +32,26 @@ struct CopyTextButton: View {
         isConfirming ? "Скопировано" : "Скопировать готовый текст"
     }
 }
+
+extension View {
+    func copyFailureAlert(
+        _ message: String?,
+        clear: @escaping () -> Void
+    ) -> some View {
+        alert(
+            "Копирование не удалось",
+            isPresented: Binding(
+                get: { message != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        clear()
+                    }
+                }
+            )
+        ) {
+            Button("ОК", role: .cancel, action: clear)
+        } message: {
+            Text(message ?? CopyConfirmation.failedCopyMessage)
+        }
+    }
+}

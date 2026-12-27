@@ -153,6 +153,9 @@ struct HistoryView: View {
             }
             .disabled(!history.canClear)
         }
+        .copyFailureAlert(copyConfirmation.failureMessage) {
+            copyConfirmation.clear()
+        }
     }
 
     private var emptyState: some View {
@@ -329,6 +332,9 @@ struct HistoryDetailView: View {
         }
         .background(AppTheme.window)
         .onDisappear {
+            copyConfirmation.clear()
+        }
+        .copyFailureAlert(copyConfirmation.failureMessage) {
             copyConfirmation.clear()
         }
     }

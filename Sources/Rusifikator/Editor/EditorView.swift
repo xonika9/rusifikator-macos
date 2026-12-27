@@ -297,7 +297,22 @@ struct EditorView: View {
 
     @ViewBuilder
     private var footer: some View {
-        if let message = history.persistenceErrorMessage {
+        if let message = editor.copyErrorMessage {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(AppTheme.danger)
+
+                Text(message)
+                    .font(AppFont.helper)
+                    .foregroundStyle(AppTheme.danger)
+                    .lineLimit(1)
+                    .help(message)
+
+                Spacer(minLength: 0)
+            }
+            .frame(height: 28)
+            .accessibilityElement(children: .combine)
+        } else if let message = history.persistenceErrorMessage {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(AppTheme.warning)
