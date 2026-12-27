@@ -14,10 +14,19 @@ struct StreamingResponseDecoder {
     private var firstLine = true
     private var stopped = false
     private var done = false
+    private var pendingDelta: String?
     private(set) var text = ""
 
     mutating func append(_ bytes: Data) throws -> String? {
-        let oldBytes = textBytes
+        let delta = try appendDelta(bytes)
+        return delta == nil ? nil : text
+    }
+
+    /// Parses a chunk and returns only the content it added, so the streaming
+    /// pipeline can accumulate deltas without copying the full text per chunk.
+    mutating func appendDelta(_ bytes: Data) throws -> String? {
+        pendingDelta = nil
+        defer { pendingDelta = nil }
         try bytes.withUnsafeBytes { raw in
             let buffer = raw.bindMemory(to: UInt8.self)
             guard let base = raw.baseAddress, !buffer.isEmpty else { return }
@@ -49,7 +58,7 @@ struct StreamingResponseDecoder {
                 if let next = nextCR, next < start { nextCR = position(of: 13, from: start) }
             }
         }
-        return oldBytes == textBytes ? nil : text
+        return pendingDelta
     }
 
     private mutating func appendLine(_ bytes: UnsafeBufferPointer<UInt8>, from start: Int, to end: Int) throws {
@@ -129,6 +138,11 @@ struct StreamingResponseDecoder {
             guard count <= Self.maximumTextBytes - textBytes else { throw APIError.responseTooLarge }
             text.append(content)
             textBytes += count
+            if pendingDelta == nil {
+                pendingDelta = content
+            } else {
+                pendingDelta?.append(content)
+            }
         }
         if let reason = choice.finishReason {
             guard reason == "stop", !stopped else { throw APIError.invalidStreamingResponse }

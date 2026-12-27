@@ -51,6 +51,30 @@ struct OpenAICompatibleClient: Sendable {
         )
     }
 
+    func clean(
+        text: String,
+        baseURL: URL,
+        model: String,
+        apiKey: String,
+        systemPrompt: String = FixedSystemPrompt.text,
+        requestID: UUID = UUID(),
+        partialPreviewEnabled: Bool = false,
+        onPreviewDelta: @escaping @Sendable (String) -> Void
+    ) async throws -> String {
+        try await clean(
+            text: text,
+            baseURL: baseURL,
+            model: model,
+            apiKey: apiKey,
+            systemPrompt: systemPrompt,
+            requestID: requestID,
+            timeoutInterval: Self.processingTimeout,
+            partialPreviewEnabled: partialPreviewEnabled,
+            previewIsDelta: true,
+            onPreview: onPreviewDelta
+        )
+    }
+
     private func clean(
         text: String,
         baseURL: URL,
@@ -60,6 +84,7 @@ struct OpenAICompatibleClient: Sendable {
         requestID: UUID,
         timeoutInterval: TimeInterval,
         partialPreviewEnabled: Bool = false,
+        previewIsDelta: Bool = false,
         onPreview: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws -> String {
         let key = try APIKeyValidator.normalized(apiKey)
@@ -111,6 +136,7 @@ struct OpenAICompatibleClient: Sendable {
                     startedAt: startedAt,
                     timeoutInterval: timeoutInterval,
                     partialPreviewEnabled: partialPreviewEnabled,
+                    previewIsDelta: previewIsDelta,
                     onPreview: onPreview
                 )
             } catch is CancellationError {
@@ -178,6 +204,7 @@ struct OpenAICompatibleClient: Sendable {
         startedAt: ContinuousClock.Instant,
         timeoutInterval: TimeInterval,
         partialPreviewEnabled: Bool,
+        previewIsDelta: Bool,
         onPreview: @escaping @Sendable (String) -> Void
     ) async throws -> ResponseBody {
         let clock = self.clock
@@ -213,6 +240,7 @@ struct OpenAICompatibleClient: Sendable {
                         clock: clock,
                         diagnosticSink: diagnosticSink,
                         partialPreviewEnabled: partialPreviewEnabled,
+                        previewIsDelta: previewIsDelta,
                         onPreview: onPreview
                     )
                     do {
@@ -501,6 +529,7 @@ private final class StreamingRequest: NSObject, @unchecked Sendable {
     private var redirected = false
     private var decoder: StreamingResponseDecoder?
     private let partialPreviewEnabled: Bool
+    private let previewIsDelta: Bool
     private let onPreview: @Sendable (String) -> Void
     private var isFinished = false
     private var cancellationRequested = false
@@ -515,10 +544,12 @@ private final class StreamingRequest: NSObject, @unchecked Sendable {
         clock: any NetworkClock,
         diagnosticSink: @escaping @Sendable (NetworkDiagnosticEvent) -> Void,
         partialPreviewEnabled: Bool,
+        previewIsDelta: Bool,
         onPreview: @escaping @Sendable (String) -> Void
     ) {
         self.originalRequest = request
         self.partialPreviewEnabled = partialPreviewEnabled
+        self.previewIsDelta = previewIsDelta
         self.onPreview = onPreview
         self.maximumBytes = maximumBytes
         self.allowedOrigin = allowedOrigin
@@ -690,7 +721,11 @@ extension StreamingRequest: URLSessionDataDelegate {
                 guard !isFinished else { return nil }
                 guard data.count <= maximumBytes - receivedBytes else { throw APIError.responseTooLarge }
                 receivedBytes += data.count
-                if decoder != nil { return try decoder!.append(data) }
+                if decoder != nil {
+                    return previewIsDelta
+                        ? try decoder!.appendDelta(data)
+                        : try decoder!.append(data)
+                }
                 buffer.append(data)
                 return nil
             }

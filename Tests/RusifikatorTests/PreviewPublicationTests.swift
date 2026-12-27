@@ -40,6 +40,26 @@ final class PreviewPublicationTests: XCTestCase {
         XCTAssertEqual(values, ["first", "latest", "restart"])
     }
 
+    func testDeltaUpdatesAccumulateAndCoalesceOnControlledClock() async {
+        let clock = ManualNetworkClock()
+        var values: [String] = []
+        let publication = PreviewPublication(clock: clock) { values.append($0) }
+        defer { publication.cancel() }
+        publication.receiveDelta("first")
+        await waitUntilPublication { values == ["first"] && clock.sleepingCount == 1 }
+        publication.receiveDelta(" ")
+        publication.receiveDelta("latest")
+        clock.advance(by: .milliseconds(99))
+        XCTAssertEqual(values, ["first"])
+        clock.advance(by: .milliseconds(1))
+        await waitUntilPublication { values == ["first", "first latest"] && clock.sleepingCount == 1 }
+        clock.advance(by: .milliseconds(100))
+        await waitUntilPublication { clock.sleepingCount == 0 }
+        await Task { @MainActor in }.value
+        publication.receiveDelta("!")
+        await waitUntilPublication { values == ["first", "first latest", "first latest!"] && clock.sleepingCount == 1 }
+    }
+
     private func waitUntilPublication(_ condition: @MainActor () -> Bool) async {
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         while !condition() && ContinuousClock.now < deadline { await Task.yield() }

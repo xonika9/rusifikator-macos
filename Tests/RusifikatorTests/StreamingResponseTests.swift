@@ -18,6 +18,16 @@ final class StreamingResponseTests: XCTestCase {
         }
     }
 
+    func testIncrementalAppendReturnsOnlyNewContentAndPreservesFinalText() throws {
+        var decoder = StreamingResponseDecoder()
+        XCTAssertEqual(try decoder.appendDelta(Data(fragment.utf8)), "Привет 👋\n")
+        let empty = #"data: {"choices":[{"index":0,"delta":{"content":""}}]}"# + "\n\n"
+        XCTAssertNil(try decoder.appendDelta(Data(empty.utf8)))
+        XCTAssertEqual(try decoder.appendDelta(Data(fragment.utf8)), "Привет 👋\n")
+        XCTAssertNil(try decoder.appendDelta(Data(end.utf8)))
+        XCTAssertEqual(try decoder.finish(), "Привет 👋\nПривет 👋\n")
+    }
+
     func testEOFWithoutStopOrDoneIsNotSuccess() throws {
         for body in [fragment, fragment + #"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"# + "\n\n"] {
             var decoder = StreamingResponseDecoder()

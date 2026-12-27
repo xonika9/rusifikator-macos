@@ -22,8 +22,26 @@ struct EditorRequest: Equatable, Sendable {
     var partialPreviewEnabled: Bool = false
 }
 
+enum EditorPreviewUpdate: Sendable {
+    case snapshot(String)
+    case delta(String)
+}
+
 protocol EditorAPIClient: Sendable {
     func clean(_ request: EditorRequest, onPreview: @escaping @Sendable (String) -> Void) async throws -> String
+    func clean(
+        _ request: EditorRequest,
+        onPreviewUpdate: @escaping @Sendable (EditorPreviewUpdate) -> Void
+    ) async throws -> String
+}
+
+extension EditorAPIClient {
+    func clean(
+        _ request: EditorRequest,
+        onPreviewUpdate: @escaping @Sendable (EditorPreviewUpdate) -> Void
+    ) async throws -> String {
+        try await clean(request) { onPreviewUpdate(.snapshot($0)) }
+    }
 }
 
 struct OpenAIEditorAPIClient: EditorAPIClient {
@@ -43,6 +61,22 @@ struct OpenAIEditorAPIClient: EditorAPIClient {
             requestID: request.id,
             partialPreviewEnabled: request.partialPreviewEnabled,
             onPreview: onPreview
+        )
+    }
+
+    func clean(
+        _ request: EditorRequest,
+        onPreviewUpdate: @escaping @Sendable (EditorPreviewUpdate) -> Void
+    ) async throws -> String {
+        try await client.clean(
+            text: request.source,
+            baseURL: request.baseURL,
+            model: request.model,
+            apiKey: request.apiKey,
+            systemPrompt: request.systemPrompt,
+            requestID: request.id,
+            partialPreviewEnabled: request.partialPreviewEnabled,
+            onPreviewDelta: { onPreviewUpdate(.delta($0)) }
         )
     }
 }
@@ -184,8 +218,14 @@ final class EditorViewModel {
                     partialPreviewEnabled: partialPreviewEnabled
                 )
                 self.loadingPhase = .requesting
-                let result = try await apiClient.clean(request, onPreview: { text in
-                    if partialPreviewEnabled { publication.receive(text) }
+                let result = try await apiClient.clean(request, onPreviewUpdate: { update in
+                    guard partialPreviewEnabled else { return }
+                    switch update {
+                    case let .snapshot(text):
+                        publication.receive(text)
+                    case let .delta(delta):
+                        publication.receiveDelta(delta)
+                    }
                 })
                 guard !Task.isCancelled else { return }
                 self.finish(id: id, source: sourceSnapshot, with: .success(result))
