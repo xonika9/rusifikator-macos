@@ -2026,6 +2026,42 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(finalReadCount, 2)
     }
 
+    func testReloadingKeyAfterLoadErrorClearsStaleConnectionFailure() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentials = ControlledSettingsCredentials()
+        let checker = ControlledConnectionChecker()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            connectionChecker: checker,
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
+        await credentials.failRead(0, with: CredentialStoreError.keychainFailure(-25293))
+        await model.waitForInitialLoad()
+        XCTAssertNotNil(model.loadMessage)
+
+        model.checkConnection()
+        guard await waitForConnectionCallCount(1, checker: checker) else { return }
+        await checker.fail(call: 0, with: APIError.unauthorized)
+        guard await waitForConnectionState(
+            .failure(APIError.unauthorized.localizedDescription),
+            model: model
+        ) else { return }
+
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(2) else { return }
+        await credentials.finishRead(1, key: "recovered-key")
+        await model.waitForInitialLoad()
+
+        XCTAssertEqual(model.draftAPIKey, "recovered-key")
+        XCTAssertNil(model.loadMessage)
+        XCTAssertEqual(model.connectionState, .idle)
+        XCTAssertNil(model.feedback)
+    }
+
     func testSettingsReappearAfterLoadErrorDoesNotOverwriteUserDraft() async {
         let (defaults, suiteName) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }

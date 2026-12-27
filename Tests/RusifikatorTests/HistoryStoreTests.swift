@@ -1003,6 +1003,35 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(persistedSources, ["Новый"])
     }
 
+    func testAcceptedClearCompletesWhenShutdownStartsDuringRetry() async throws {
+        let oldEntry = HistoryEntry(
+            source: "Старый исходник",
+            result: "Старый результат",
+            createdAt: Date(timeIntervalSince1970: 1)
+        )
+        let persistence = ControlledHistoryPersistence(entries: [oldEntry])
+        await persistence.failPersistCalls([1])
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+
+        store.record(source: "Новый исходник", result: "Новый результат")
+        await store.flushPendingPersistence()
+        await persistence.blockPersistCalls([2])
+        store.retryPersistence()
+        await persistence.waitForPersistCallCount(2)
+
+        let clearTask = Task { try await store.clear() }
+        await allowLateResultsToArrive()
+        store.beginShutdown()
+        await persistence.releasePersistCall(2)
+        try await clearTask.value
+        await store.flushPendingPersistence()
+
+        XCTAssertTrue(store.entries.isEmpty)
+        let persistedEntries = await persistence.persistedEntries()
+        XCTAssertTrue(persistedEntries.isEmpty)
+    }
+
     func testRetryAfterCorrectiveClearWritesCurrentEntriesInsteadOfStaleSnapshot() async throws {
         let oldEntry = HistoryEntry(
             source: "Старый исходник",

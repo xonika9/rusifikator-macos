@@ -749,6 +749,19 @@ print -r -- fixture-disk-image > "$dmg_path"
         self.assertIn("Could not run the signature verifier sign_update", result.stderr)
         self.assertNotIn("does not match the published signature", result.stderr)
 
+    def test_signal_exit_and_child_125_are_not_misdiagnosed(self):
+        downloaded = self.root / "downloaded-verifier-exit"
+        self.make_artifacts(downloaded)
+        for code, forbidden in (
+            (130, "does not match the published signature"),
+            (125, "Could not run the signature verifier sign_update"),
+        ):
+            with self.subTest(code=code):
+                write_executable(self.tools / "sign_update", f"#!/bin/sh\nexit {code}\n")
+                result = self.run_script("verify-release-artifacts.sh", downloaded)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn(forbidden, result.stderr)
+
     def test_downloaded_checksums_are_checked(self):
         downloaded = self.root / "downloaded"
         self.make_artifacts(downloaded)

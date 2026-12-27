@@ -91,6 +91,8 @@ final class HistoryStore: HistoryRecording {
 
     private var activeClearOperation: TrackedOperation?
 
+    private var activeClearWrite: TrackedOperation?
+
     private var activeRetryOperation: TrackedOperation?
 
     @ObservationIgnored
@@ -177,19 +179,36 @@ final class HistoryStore: HistoryRecording {
 
     func clear() async throws {
         guard !isShuttingDown else { return }
+        nextOperationID += 1
+        let operationID = nextOperationID
+        let task = Task { [weak self] in
+            guard let self else {
+                return PersistenceOutcome.failure
+            }
+            let outcome = await self.performClearRequest()
+            self.finishClearOperation(id: operationID)
+            return outcome
+        }
+        activeClearOperation = TrackedOperation(
+            id: operationID,
+            task: task,
+            clearedEntryIDs: nil
+        )
+        let outcome = await task.value
+        guard outcome == .success else {
+            throw HistoryStoreError.persistenceFailed
+        }
+    }
+
+    private func performClearRequest() async -> PersistenceOutcome {
         await initialLoadTask?.value
-        guard !isShuttingDown else { return }
         let clearedEntryIDs = Set(entries.map(\.id))
         while true {
-            guard !isShuttingDown else { return }
-            if let activeClearOperation {
-                if activeClearOperation.clearedEntryIDs == clearedEntryIDs {
-                    guard await activeClearOperation.task.value == .success else {
-                        throw HistoryStoreError.persistenceFailed
-                    }
-                    return
+            if let activeClearWrite {
+                if activeClearWrite.clearedEntryIDs == clearedEntryIDs {
+                    return await activeClearWrite.task.value
                 }
-                _ = await activeClearOperation.task.value
+                _ = await activeClearWrite.task.value
                 continue
             }
             if let activeRetryOperation {
@@ -197,15 +216,11 @@ final class HistoryStore: HistoryRecording {
                 continue
             }
             guard initialLoadResolved else {
-                throw HistoryStoreError.persistenceFailed
+                return .failure
             }
 
             let operation = startClearOperation(clearedEntryIDs: clearedEntryIDs)
-            let outcome = await operation.task.value
-            guard outcome == .success else {
-                throw HistoryStoreError.persistenceFailed
-            }
-            return
+            return await operation.task.value
         }
     }
 
@@ -352,7 +367,7 @@ final class HistoryStore: HistoryRecording {
             let outcome = await self.performClear(
                 clearedEntryIDs: clearedEntryIDs
             )
-            self.finishClearOperation(id: operationID)
+            self.finishClearWrite(id: operationID)
             return outcome
         }
         let operation = TrackedOperation(
@@ -360,8 +375,15 @@ final class HistoryStore: HistoryRecording {
             task: task,
             clearedEntryIDs: clearedEntryIDs
         )
-        activeClearOperation = operation
+        activeClearWrite = operation
         return operation
+    }
+
+    private func finishClearWrite(id: Int) {
+        guard activeClearWrite?.id == id else {
+            return
+        }
+        activeClearWrite = nil
     }
 
     private func finishClearOperation(id: Int) {

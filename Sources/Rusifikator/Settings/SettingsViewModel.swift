@@ -435,10 +435,20 @@ final class SettingsViewModel {
                 self.loadMessage = nil
                 if self.draftAPIKeyGeneration == keyGeneration,
                    let origin, self.providerOrigin(for: self.draftProviderURL) == origin {
+                    let keyChanged = self.draftAPIKey != key
                     self.isApplyingLoadedKey = true
                     defer { self.isApplyingLoadedKey = false }
                     self.draftAPIKey = key
                     self.bindDraftKeyToCurrentOrigin()
+                    if keyChanged {
+                        switch self.connectionState {
+                        case .success, .failure:
+                            self.connectionState = .idle
+                            self.connectionFailureOrder = 0
+                        case .idle, .checking:
+                            break
+                        }
+                    }
                 }
             case let .failure(error):
                 self.loadMessage = Self.userMessage(for: error)

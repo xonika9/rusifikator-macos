@@ -36,8 +36,9 @@ require_sparkle_tools() {
   }
 }
 
-# Exit 125 marks wrapper/configuration errors so callers can tell them apart from
-# the wrapped command itself failing.
+# Exit 124 (timeout), 125 (wrapper/configuration error), and 127 (could not run)
+# are reserved for the wrapper so callers can tell them apart from the wrapped
+# command itself failing.
 run_with_timeout() {
   local seconds=$1
   local label=$2
@@ -116,6 +117,8 @@ except KeyboardInterrupt:
 
 if status < 0:
     sys.exit(128 + (-status))
+if status in (124, 125, 127):
+    sys.exit(126)
 sys.exit(status)
 PY
 }

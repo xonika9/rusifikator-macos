@@ -148,6 +148,9 @@ if (( sign_update_status != 0 )); then
   if (( sign_update_status == 125 || sign_update_status == 127 )); then
     fail "Could not run the signature verifier sign_update"
   fi
+  if (( sign_update_status >= 128 )); then
+    fail "The signature verifier sign_update was interrupted (status $sign_update_status)"
+  fi
   fail "The disk image does not match the published signature"
 fi
 
