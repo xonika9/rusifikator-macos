@@ -50,9 +50,9 @@ final class HistoryStore: HistoryRecording {
 
     private enum RetryIntent {
         case load
-        case persist(snapshot: [HistoryEntry])
+        case persist
         case clearInitial(clearedEntryIDs: Set<HistoryEntry.ID>)
-        case clearCorrective(snapshot: [HistoryEntry])
+        case clearCorrective
     }
 
     private struct TrackedOperation {
@@ -63,6 +63,7 @@ final class HistoryStore: HistoryRecording {
 
     private(set) var entries: [HistoryEntry]
     private(set) var isLoading = true
+    private(set) var isShuttingDown = false
     private(set) var persistenceErrorMessage: String?
 
     var isRetryingPersistence: Bool {
@@ -170,9 +171,12 @@ final class HistoryStore: HistoryRecording {
     }
 
     func clear() async throws {
+        guard !isShuttingDown else { return }
         await initialLoadTask?.value
+        guard !isShuttingDown else { return }
         let clearedEntryIDs = Set(entries.map(\.id))
         while true {
+            guard !isShuttingDown else { return }
             if let activeClearOperation {
                 if activeClearOperation.clearedEntryIDs == clearedEntryIDs {
                     guard await activeClearOperation.task.value == .success else {
@@ -229,8 +233,13 @@ final class HistoryStore: HistoryRecording {
         await initialLoadTask?.value
     }
 
+    func beginShutdown() {
+        isShuttingDown = true
+    }
+
     var canRetryPersistence: Bool {
-        !isLoading
+        !isShuttingDown
+            && !isLoading
             && retryIntent != nil
             && (pendingPersistenceTask == nil || hasPendingClearRetry)
             && activeClearOperation == nil
@@ -238,7 +247,7 @@ final class HistoryStore: HistoryRecording {
     }
 
     func retryPersistence() {
-        guard canRetryPersistence, let retryIntent else {
+        guard !isShuttingDown, canRetryPersistence, let retryIntent else {
             return
         }
         nextOperationID += 1
@@ -289,7 +298,6 @@ final class HistoryStore: HistoryRecording {
             self?.finishPersistence(
                 outcome,
                 generation: generation,
-                snapshot: snapshot,
                 managesFailureState: managesFailureState
             )
             return outcome
@@ -301,7 +309,6 @@ final class HistoryStore: HistoryRecording {
     private func finishPersistence(
         _ outcome: PersistenceOutcome,
         generation: Int,
-        snapshot: [HistoryEntry],
         managesFailureState: Bool
     ) {
         guard generation == persistenceGeneration else {
@@ -315,7 +322,7 @@ final class HistoryStore: HistoryRecording {
         case .success:
             clearPersistenceFailure()
         case .failure:
-            markPersistenceFailure(.persist(snapshot: snapshot))
+            markPersistenceFailure(.persist)
         }
     }
 
@@ -371,14 +378,14 @@ final class HistoryStore: HistoryRecording {
         case .load:
             return await performInitialLoadRetry()
 
-        case let .persist(snapshot):
-            return await performPersistenceRetry(initialSnapshot: snapshot)
+        case .persist:
+            return await performPersistenceRetry()
 
         case let .clearInitial(clearedEntryIDs):
             return await performClear(clearedEntryIDs: clearedEntryIDs)
 
-        case let .clearCorrective(snapshot):
-            return await performClearCorrection(initialSnapshot: snapshot)
+        case .clearCorrective:
+            return await performClearCorrection()
         }
     }
 
@@ -404,15 +411,11 @@ final class HistoryStore: HistoryRecording {
             clearPersistenceFailure()
             return .success
         }
-        return await performPersistenceRetry(initialSnapshot: entries)
+        return await performPersistenceRetry()
     }
 
-    private func performPersistenceRetry(
-        initialSnapshot: [HistoryEntry]
-    ) async -> PersistenceOutcome {
-        await performConvergingWrite(initialSnapshot: initialSnapshot) {
-            .persist(snapshot: $0)
-        }
+    private func performPersistenceRetry() async -> PersistenceOutcome {
+        await performConvergingWrite { .persist }
     }
 
     private func performClear(
@@ -432,27 +435,22 @@ final class HistoryStore: HistoryRecording {
             clearPersistenceFailure()
             return .success
         }
-        return await performClearCorrection(initialSnapshot: entries)
+        return await performClearCorrection()
     }
 
-    private func performClearCorrection(
-        initialSnapshot: [HistoryEntry]
-    ) async -> PersistenceOutcome {
-        await performConvergingWrite(initialSnapshot: initialSnapshot) {
-            .clearCorrective(snapshot: $0)
-        }
+    private func performClearCorrection() async -> PersistenceOutcome {
+        await performConvergingWrite { .clearCorrective }
     }
 
     private func performConvergingWrite(
-        initialSnapshot: [HistoryEntry],
-        retryIntent: ([HistoryEntry]) -> RetryIntent
+        retryIntent: () -> RetryIntent
     ) async -> PersistenceOutcome {
-        var snapshot = initialSnapshot
+        var snapshot = entries
         while true {
             let (outcome, generation) = await performManagedWrite(snapshot)
             guard outcome == .success else {
                 if generation == persistenceGeneration {
-                    markPersistenceFailure(retryIntent(snapshot))
+                    markPersistenceFailure(retryIntent())
                 }
                 return .failure
             }

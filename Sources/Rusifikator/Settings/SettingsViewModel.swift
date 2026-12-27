@@ -47,22 +47,33 @@ final class SettingsViewModel {
 
     var draftProviderURL: String {
         didSet {
+            guard oldValue != draftProviderURL else { return }
+            bindUnboundDraftKeyToCurrentOrigin()
             draftDidChange()
         }
     }
     var draftModel: String {
         didSet {
+            guard oldValue != draftModel else { return }
             draftDidChange()
         }
     }
     var draftAPIKey: String {
         didSet {
+            guard oldValue != draftAPIKey else { return }
             draftAPIKeyGeneration += 1
             updateDraftKeyOrigin(previousKey: oldValue)
+            if !isApplyingLoadedKey {
+                draftDidChange()
+            }
+        }
+    }
+    var draftPartialPreviewEnabled: Bool {
+        didSet {
+            guard oldValue != draftPartialPreviewEnabled else { return }
             draftDidChange()
         }
     }
-    var draftPartialPreviewEnabled: Bool { didSet { draftDidChange() } }
     var showsAPIKey = false
 
     private(set) var connectionState: ConnectionState = .idle
@@ -95,6 +106,9 @@ final class SettingsViewModel {
     @ObservationIgnored
     private var draftAPIKeyOrigin: ProviderOrigin?
 
+    // Loading the stored key is not a user draft edit and must not cancel a
+    // connection check that is waiting for this load to finish.
+    @ObservationIgnored private var isApplyingLoadedKey = false
     @ObservationIgnored private var draftGeneration = 0
     @ObservationIgnored private var draftAPIKeyGeneration = 0
     @ObservationIgnored private var loadID: UUID?
@@ -152,7 +166,7 @@ final class SettingsViewModel {
     var canChangeAppliedSettings: Bool { !isSaving && !isShuttingDown }
 
     var canCheckConnection: Bool {
-        connectionTask == nil && canChangeAppliedSettings
+        connectionState != .checking && canChangeAppliedSettings
     }
 
     var loginItemIsEnabled: Bool {
@@ -237,6 +251,36 @@ final class SettingsViewModel {
             return
         }
 
+        if loadTask != nil,
+           draftAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let checkID = UUID()
+            let generation = draftGeneration
+            let pendingLoad = loadTask
+            activeConnectionCheckID = checkID
+            connectionState = .checking
+            connectionTask = Task { [weak self] in
+                await pendingLoad?.value
+                guard let self,
+                      !Task.isCancelled,
+                      self.activeConnectionCheckID == checkID,
+                      self.draftGeneration == generation,
+                      !self.isShuttingDown
+                else { return }
+                self.activeConnectionCheckID = nil
+                self.connectionTask = nil
+                guard !self.isSaving else {
+                    self.connectionState = .idle
+                    return
+                }
+                self.startConnectionCheck()
+            }
+            return
+        }
+
+        startConnectionCheck()
+    }
+
+    private func startConnectionCheck() {
         let values: (url: URL, urlString: String, model: String)
         do {
             values = try validatedDraft()
@@ -344,6 +388,9 @@ final class SettingsViewModel {
         isShuttingDown = true
         invalidateCredentialLoad()
         invalidateConnectionCheck()
+        if connectionState == .checking {
+            connectionState = .idle
+        }
     }
 
     func flushStartedSave() async {
@@ -388,6 +435,8 @@ final class SettingsViewModel {
                 self.loadMessage = nil
                 if self.draftAPIKeyGeneration == keyGeneration,
                    let origin, self.providerOrigin(for: self.draftProviderURL) == origin {
+                    self.isApplyingLoadedKey = true
+                    defer { self.isApplyingLoadedKey = false }
                     self.draftAPIKey = key
                     self.bindDraftKeyToCurrentOrigin()
                 }
@@ -458,6 +507,13 @@ final class SettingsViewModel {
 
     private func bindDraftKeyToCurrentOrigin() {
         updateDraftKeyOrigin(previousKey: "")
+    }
+
+    private func bindUnboundDraftKeyToCurrentOrigin() {
+        guard draftAPIKeyOrigin == nil,
+              !draftAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return }
+        draftAPIKeyOrigin = providerOrigin(for: draftProviderURL)
     }
 
     private func updateDraftKeyOrigin(previousKey: String) {

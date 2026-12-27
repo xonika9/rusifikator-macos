@@ -962,6 +962,99 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(finalCallCount, 3)
     }
 
+    func testShutdownDisablesRetryAndClearButStillFlushesPendingPersistence() async throws {
+        let persistence = ControlledHistoryPersistence()
+        await persistence.failPersistCalls([1])
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+        store.record(source: "Исходник", result: "Результат")
+        await store.flushPendingPersistence()
+        XCTAssertTrue(store.canRetryPersistence)
+        XCTAssertNotNil(store.persistenceErrorMessage)
+
+        store.beginShutdown()
+        XCTAssertTrue(store.isShuttingDown)
+        XCTAssertFalse(store.canRetryPersistence)
+        store.retryPersistence()
+        try await store.clear()
+        await store.flushPendingPersistence()
+        XCTAssertEqual(store.entries.map(\.source), ["Исходник"])
+        let callCount = await persistence.persistCallCount()
+        XCTAssertEqual(callCount, 1)
+
+        let blocked = ControlledHistoryPersistence()
+        await blocked.blockPersistCalls([1])
+        let flushingStore = HistoryStore(persistence: blocked)
+        await flushingStore.waitForInitialLoad()
+        flushingStore.record(source: "Новый", result: "Готово")
+        await blocked.waitForPersistCallCount(1)
+        flushingStore.beginShutdown()
+        let flushCompleted = expectation(description: "Flush completed")
+        let flushTask = Task {
+            await flushingStore.flushPendingPersistence()
+            flushCompleted.fulfill()
+        }
+        await Task.yield()
+        let earlyResult = await XCTWaiter().fulfillment(of: [flushCompleted], timeout: 0.05)
+        XCTAssertEqual(earlyResult, .timedOut)
+        await blocked.releasePersistCall(1)
+        await flushTask.value
+        let persistedSources = await blocked.persistedEntries().map(\.source)
+        XCTAssertEqual(persistedSources, ["Новый"])
+    }
+
+    func testRetryAfterCorrectiveClearWritesCurrentEntriesInsteadOfStaleSnapshot() async throws {
+        let oldEntry = HistoryEntry(
+            source: "Старый исходник",
+            result: "Старый результат",
+            createdAt: Date(timeIntervalSince1970: 1)
+        )
+        let newEntry = HistoryEntry(
+            source: "Новый исходник",
+            result: "Новый результат",
+            createdAt: Date(timeIntervalSince1970: 2)
+        )
+        let persistence = ControlledHistoryPersistence(entries: [oldEntry])
+        await persistence.blockPersistCalls([1])
+        await persistence.failPersistCalls([3])
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+
+        let clearTask = Task { try await store.clear() }
+        await persistence.waitForPersistCallCount(1)
+        store.record(
+            source: newEntry.source,
+            result: newEntry.result,
+            createdAt: newEntry.createdAt
+        )
+        await persistence.waitForPersistCallCount(2)
+        await persistence.releasePersistCall(1)
+        do {
+            try await clearTask.value
+            XCTFail("Expected the corrective write to fail")
+        } catch {}
+
+        store.record(
+            source: "Последний исходник",
+            result: "Последний результат",
+            createdAt: Date(timeIntervalSince1970: 3)
+        )
+        await store.flushPendingPersistence()
+        XCTAssertNotNil(store.persistenceErrorMessage)
+        XCTAssertTrue(store.canRetryPersistence)
+
+        await persistence.blockPersistCalls([5])
+        store.retryPersistence()
+        await persistence.waitForPersistCallCount(5)
+        let retrySources = await persistence.persistedSnapshot(forCall: 5).map(\.source)
+        XCTAssertEqual(retrySources, ["Последний исходник", newEntry.source])
+        await persistence.releasePersistCall(5)
+        await store.flushPendingPersistence()
+        XCTAssertNil(store.persistenceErrorMessage)
+        let persistedSources = await persistence.persistedEntries().map(\.source)
+        XCTAssertEqual(persistedSources, ["Последний исходник", newEntry.source])
+    }
+
     private func temporaryFileURL() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("RusifikatorTests-\(UUID().uuidString)", isDirectory: true)

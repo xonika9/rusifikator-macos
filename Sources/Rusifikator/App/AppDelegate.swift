@@ -104,9 +104,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     ) -> NSApplication.TerminateReply {
         guard !isTerminating else { return .terminateLater }
         cancelUpdaterStartup()
+        popover.performClose(nil)
         credentials.beginShutdown()
         settings.beginShutdown()
         editor.beginShutdown()
+        history.beginShutdown()
         networkSessions.close()
         Task {
             await credentials.flushStartedWrites()

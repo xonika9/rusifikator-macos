@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import Synchronization
 import XCTest
 @testable import Rusifikator
 
@@ -659,6 +661,59 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertEqual(reads, 1)
     }
 
+    func testShutdownDuringLoadingCancelsRequestAndClearsPreviewState() async {
+        let client = ControlledEditorAPIClient()
+        let model = makeModel(
+            client: client,
+            credentials: FixedKeyCredentialStore(key: "key")
+        )
+        model.source = "A"
+        model.submit(baseURL: baseURL, model: "model", partialPreviewEnabled: true)
+        guard await waitForCallCount(1, client: client) else { return }
+        await client.preview(call: 0, text: "preview")
+        guard await waitUntil({ model.previewText == "preview" }) else {
+            XCTFail("Timed out waiting for preview")
+            return
+        }
+
+        model.beginShutdown()
+
+        XCTAssertTrue(model.isShuttingDown)
+        XCTAssertEqual(model.state, .cancelled)
+        XCTAssertNil(model.loadingPhase)
+        XCTAssertEqual(model.previewText, "")
+        XCTAssertFalse(model.canCancel)
+        XCTAssertFalse(model.canSubmit)
+
+        await client.succeed(call: 0, with: "late")
+        await allowLateResultsToArrive()
+        XCTAssertEqual(model.state, .cancelled)
+        XCTAssertNil(model.result)
+    }
+
+    func testCanSubmitIsObservedWhenStateChanges() async {
+        let client = ControlledEditorAPIClient()
+        let model = makeModel(client: client)
+        model.source = "Исходник"
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = model.canSubmit
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+
+        model.submit(baseURL: baseURL, model: "model")
+        XCTAssertEqual(model.state, .loading)
+        guard await waitUntil({ changed.withLock { $0 } }) else {
+            XCTFail("canSubmit change was not observed")
+            return
+        }
+        XCTAssertFalse(model.canSubmit)
+
+        model.cancel()
+        XCTAssertTrue(model.canSubmit)
+    }
+
     func testSubmitRejectsInvalidConfigurationBeforeCredentialReadOrClientCall() async {
         let cases: [(baseURL: URL, model: String, message: String)] = [
             (URL(string: "http://example.com")!, "model", APIError.invalidURL.localizedDescription),
@@ -733,6 +788,38 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertEqual(model.result, "Полный результат")
         XCTAssertEqual(history.entries, [.init(source: "Исходник", result: "Полный результат")])
         XCTAssertTrue(model.canCopy)
+    }
+
+    func testPreviewPublicationUsesInjectedClock() async {
+        let client = ControlledEditorAPIClient()
+        let clock = ManualNetworkClock()
+        let model = EditorViewModel(
+            apiClient: client,
+            credentials: FixedKeyCredentialStore(key: "key"),
+            clipboard: RecordingClipboard(),
+            clock: clock
+        )
+        model.source = "Исходник"
+        model.submit(baseURL: baseURL, model: "model", partialPreviewEnabled: true)
+        guard await waitForCallCount(1, client: client) else { return }
+        await client.preview(call: 0, text: "first")
+        guard await waitUntil({
+            model.previewText == "first" && clock.sleepingCount == 1
+        }) else {
+            XCTFail("Timed out waiting for first preview")
+            return
+        }
+
+        await client.preview(call: 0, text: "second")
+        await client.preview(call: 0, text: "latest")
+        XCTAssertEqual(model.previewText, "first")
+
+        clock.advance(by: .milliseconds(100))
+        guard await waitUntil({ model.previewText == "latest" }) else {
+            XCTFail("Timed out waiting for coalesced preview")
+            return
+        }
+        model.cancel()
     }
 
     func testCancelledPreviewAndLatePublicationCannotReplaceNewOperation() async {

@@ -208,6 +208,22 @@ final class AppLaunchTests: XCTestCase {
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
     }
 
+    func testTerminationShutsDownHistoryBeforeReplying() async throws {
+        let replied = expectation(description: "Termination reply received")
+        let delegate = makeDelegate(
+            replyToTermination: { _, allowed in
+                XCTAssertTrue(allowed)
+                replied.fulfill()
+            }
+        )
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+
+        XCTAssertEqual(delegate.applicationShouldTerminate(NSApplication.shared), .terminateLater)
+        XCTAssertTrue(delegate.history.isShuttingDown)
+        await fulfillment(of: [replied], timeout: 2)
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+    }
+
     func testTerminationWaitsForStartedCredentialSaveBeforeReplying() async throws {
         let scheduler = LaunchScheduler()
         let credentials = BlockingSaveCredentials()

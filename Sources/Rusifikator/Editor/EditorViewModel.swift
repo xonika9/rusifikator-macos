@@ -78,6 +78,9 @@ final class EditorViewModel {
     private let copyConfirmation: CopyConfirmation
 
     @ObservationIgnored
+    private let clock: any NetworkClock
+
+    @ObservationIgnored
     private let history: (any HistoryRecording)?
 
     @ObservationIgnored
@@ -111,16 +114,17 @@ final class EditorViewModel {
         self.credentials = credentials
         self.apiClient = apiClient
         self.copyConfirmation = CopyConfirmation(clipboard: clipboard, clock: clock)
+        self.clock = clock
         self.history = history
         self.now = now
     }
 
     var canSubmit: Bool {
-        !isShuttingDown && requestTask == nil && !trimmedSource.isEmpty
+        !isShuttingDown && state != .loading && !trimmedSource.isEmpty
     }
 
     var canCancel: Bool {
-        state == .loading
+        !isShuttingDown && state == .loading
     }
 
     var canCopy: Bool {
@@ -154,7 +158,7 @@ final class EditorViewModel {
         let credentials = self.credentials
         activeRequestID = id
         previewText = ""
-        let publication = PreviewPublication { [weak self] text in
+        let publication = PreviewPublication(clock: clock) { [weak self] text in
             guard let self, self.activeRequestID == id, self.state == .loading,
                   !self.isShuttingDown else { return }
             self.previewText = text
@@ -203,7 +207,11 @@ final class EditorViewModel {
 
     func beginShutdown() {
         isShuttingDown = true
-        invalidateActiveRequest()
+        if state == .loading {
+            cancel()
+        } else {
+            invalidateActiveRequest()
+        }
     }
 
     func cancel() {

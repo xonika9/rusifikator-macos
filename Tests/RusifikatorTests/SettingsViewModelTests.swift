@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
+import Observation
 import SwiftUI
+import Synchronization
 import XCTest
 @testable import Rusifikator
 
@@ -1362,11 +1364,185 @@ final class SettingsViewModelTests: XCTestCase {
                                       loginItem: LoginItemController(service: FakeSettingsLoginItemService()))
         model.settingsDidAppear()
         guard await credentials.waitForReads(1) else { return }
+        model.draftAPIKey = "typed-key"
         model.draftAPIKey = ""
         await credentials.finishRead(0, key: "stored-key")
         await model.waitForInitialLoad()
 
         XCTAssertEqual(model.draftAPIKey, "")
+    }
+
+    func testBeginShutdownCancelsActiveConnectionCheckAndDisablesNewChecks() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let checker = ControlledConnectionChecker()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: MemoryCredentialStore(),
+            connectionChecker: checker,
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        model.draftAPIKey = "key"
+        model.checkConnection()
+        guard await waitForConnectionCallCount(1, checker: checker) else { return }
+        XCTAssertEqual(model.connectionState, .checking)
+
+        model.beginShutdown()
+
+        XCTAssertEqual(model.connectionState, .idle)
+        XCTAssertFalse(model.canCheckConnection)
+        model.checkConnection()
+        await checker.succeed(call: 0)
+        await allowLateResultsToArrive()
+        let calls = await checker.callCount()
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(model.connectionState, .idle)
+    }
+
+    func testNoOpDraftAssignmentsAndSavePreserveConnectionState() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = SettingsStore(defaults: defaults)
+        let checker = RecordingConnectionChecker()
+        let model = SettingsViewModel(
+            store: store,
+            credentials: MemoryCredentialStore(),
+            connectionChecker: checker,
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        model.settingsDidAppear()
+        await model.waitForInitialLoad()
+
+        model.draftProviderURL = "https://saved.example/v1"
+        model.draftModel = "saved/model"
+        model.draftAPIKey = "saved-key"
+        model.draftPartialPreviewEnabled = true
+        model.checkConnection()
+        guard await waitForConnectionState(.success, model: model) else { return }
+
+        model.draftProviderURL = "https://saved.example/v1"
+        model.draftModel = "saved/model"
+        model.draftAPIKey = "saved-key"
+        model.draftPartialPreviewEnabled = true
+        XCTAssertEqual(model.connectionState, .success)
+
+        let saved = await model.save()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(model.saveState, .success)
+        XCTAssertEqual(model.connectionState, .success)
+    }
+
+    func testProviderURLChangeBindsUnboundKeyButNotBoundOrigin() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let checker = RecordingConnectionChecker()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: MemoryCredentialStore(),
+            connectionChecker: checker,
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        model.draftProviderURL = "not a url"
+        model.draftAPIKey = "draft-secret"
+        model.draftProviderURL = "https://saved.example/v1"
+        model.draftModel = "saved/model"
+        model.checkConnection()
+        guard await waitForConnectionState(.success, model: model) else { return }
+        let call = await checker.recordedCall()
+        XCTAssertEqual(call?.url.absoluteString, "https://saved.example/v1")
+        XCTAssertEqual(call?.apiKey, "draft-secret")
+
+        model.draftProviderURL = "https://other.example/v1"
+        model.checkConnection()
+        XCTAssertEqual(
+            model.connectionState,
+            .failure(CredentialStoreError.providerOriginMismatch.localizedDescription)
+        )
+    }
+
+    func testCheckConnectionWaitsForInFlightCredentialLoad() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentials = ControlledSettingsCredentials()
+        let checker = RecordingConnectionChecker()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            connectionChecker: checker,
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
+
+        model.checkConnection()
+        XCTAssertEqual(model.connectionState, .checking)
+        XCTAssertFalse(model.canCheckConnection)
+        let earlyCall = await checker.recordedCall()
+        XCTAssertNil(earlyCall)
+
+        await credentials.finishRead(0, key: "loaded-secret")
+        guard await waitForConnectionState(.success, model: model) else { return }
+        let call = await checker.recordedCall()
+        XCTAssertEqual(call?.url.absoluteString, SettingsStore.defaultProviderURLString)
+        XCTAssertEqual(call?.apiKey, "loaded-secret")
+    }
+
+    func testDraftChangeWhileWaitingForLoadCancelsConnectionCheck() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentials = ControlledSettingsCredentials()
+        let checker = RecordingConnectionChecker()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: credentials,
+            connectionChecker: checker,
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
+
+        model.checkConnection()
+        XCTAssertEqual(model.connectionState, .checking)
+        model.draftModel = "edited/model"
+        XCTAssertEqual(model.connectionState, .idle)
+
+        await credentials.finishRead(0, key: "loaded-secret")
+        await allowLateResultsToArrive()
+        let call = await checker.recordedCall()
+        XCTAssertNil(call)
+        XCTAssertEqual(model.connectionState, .idle)
+    }
+
+    func testCanCheckConnectionIsObservedWhenConnectionStateChanges() async {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let checker = ControlledConnectionChecker()
+        let model = SettingsViewModel(
+            store: SettingsStore(defaults: defaults),
+            credentials: MemoryCredentialStore(),
+            connectionChecker: checker,
+            loginItem: LoginItemController(service: FakeSettingsLoginItemService())
+        )
+        model.draftAPIKey = "key"
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = model.canCheckConnection
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+
+        model.checkConnection()
+        XCTAssertEqual(model.connectionState, .checking)
+        guard await waitUntil({ changed.withLock { $0 } }) else {
+            XCTFail("canCheckConnection change was not observed")
+            return
+        }
+        XCTAssertFalse(model.canCheckConnection)
+        guard await waitForConnectionCallCount(1, checker: checker) else { return }
+
+        await checker.succeed(call: 0)
+        guard await waitForConnectionState(.success, model: model) else { return }
+        XCTAssertTrue(model.canCheckConnection)
     }
 
     func testPendingCredentialLoadDoesNotFillKeyIntoDifferentProviderOrigin() async {
