@@ -17,6 +17,12 @@ import unittest
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 
+# Resolve child python3 calls to the interpreter already running these tests
+# when possible, avoiding a pyenv shim process launch per script helper call.
+_PYTHON_BIN_DIR = Path(sys.executable).parent
+if (_PYTHON_BIN_DIR / "python3").exists():
+    os.environ["PATH"] = str(_PYTHON_BIN_DIR) + os.pathsep + os.environ["PATH"]
+
 TEST_MESSAGE = "fixture-disk-image"
 TEST_PUBLIC_KEY = "YLwQ19H61z4gE5jHGdvMaaA6cCLUqyGa060rOqyDJng="
 TEST_WRONG_PUBLIC_KEY = "NEJLM7VIaGmlmjdaXiluh0dHuPq7WxaTdzZwTBkYqi0="
