@@ -867,6 +867,46 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(finalCallCount, 3)
     }
 
+    func testOverlappingClearsWaitForRetryAndFlushWaitsForEveryClear() async throws {
+        let persistence = ControlledHistoryPersistence()
+        await persistence.failPersistCalls([1])
+        await persistence.blockPersistCalls([2])
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+
+        store.record(source: "Запись", result: "Готово")
+        await store.flushPendingPersistence()
+        XCTAssertTrue(store.canRetryPersistence)
+
+        store.retryPersistence()
+        await persistence.waitForPersistCallCount(2)
+
+        let firstClear = Task { try await store.clear() }
+        let secondClear = Task { try await store.clear() }
+        await allowLateResultsToArrive()
+        XCTAssertFalse(store.canRetryPersistence)
+
+        let flushCompleted = expectation(description: "Flush completed")
+        let flushTask = Task {
+            await store.flushPendingPersistence()
+            flushCompleted.fulfill()
+        }
+        await Task.yield()
+        let earlyResult = await XCTWaiter().fulfillment(of: [flushCompleted], timeout: 0.05)
+        XCTAssertEqual(earlyResult, .timedOut)
+
+        await persistence.releasePersistCall(2)
+        try await firstClear.value
+        try await secondClear.value
+        await flushTask.value
+
+        XCTAssertTrue(store.entries.isEmpty)
+        let persisted = await persistence.persistedEntries()
+        XCTAssertTrue(persisted.isEmpty)
+        let finalCallCount = await persistence.persistCallCount()
+        XCTAssertEqual(finalCallCount, 3)
+    }
+
     func testShutdownDisablesRetryAndClearButStillFlushesPendingPersistence() async throws {
         let persistence = ControlledHistoryPersistence()
         await persistence.failPersistCalls([1])

@@ -89,7 +89,7 @@ final class HistoryStore: HistoryRecording {
 
     private var retryIntent: RetryIntent?
 
-    private var activeClearOperation: TrackedOperation?
+    private var activeClearOperations: [Int: Task<PersistenceOutcome, Never>] = [:]
 
     private var activeClearWrite: TrackedOperation?
 
@@ -189,11 +189,7 @@ final class HistoryStore: HistoryRecording {
             self.finishClearOperation(id: operationID)
             return outcome
         }
-        activeClearOperation = TrackedOperation(
-            id: operationID,
-            task: task,
-            clearedEntryIDs: nil
-        )
+        activeClearOperations[operationID] = task
         let outcome = await task.value
         guard outcome == .success else {
             throw HistoryStoreError.persistenceFailed
@@ -227,8 +223,12 @@ final class HistoryStore: HistoryRecording {
     func flushPendingPersistence() async {
         await initialLoadTask?.value
         while true {
-            if let clearTask = activeClearOperation?.task {
+            if let clearTask = activeClearOperations.values.first {
                 _ = await clearTask.value
+                continue
+            }
+            if let clearWriteTask = activeClearWrite?.task {
+                _ = await clearWriteTask.value
                 continue
             }
             if let retryTask = activeRetryOperation?.task {
@@ -239,7 +239,8 @@ final class HistoryStore: HistoryRecording {
             let generation = persistenceGeneration
             let task = pendingPersistenceTask
             _ = await task?.value
-            guard activeClearOperation == nil,
+            guard activeClearOperations.isEmpty,
+                  activeClearWrite == nil,
                   activeRetryOperation == nil,
                   generation == persistenceGeneration
             else {
@@ -262,7 +263,8 @@ final class HistoryStore: HistoryRecording {
             && !isLoading
             && retryIntent != nil
             && (pendingPersistenceTask == nil || hasPendingClearRetry)
-            && activeClearOperation == nil
+            && activeClearOperations.isEmpty
+            && activeClearWrite == nil
             && activeRetryOperation == nil
     }
 
@@ -387,10 +389,7 @@ final class HistoryStore: HistoryRecording {
     }
 
     private func finishClearOperation(id: Int) {
-        guard activeClearOperation?.id == id else {
-            return
-        }
-        activeClearOperation = nil
+        activeClearOperations[id] = nil
     }
 
     private func finishRetryOperation(id: Int) {
