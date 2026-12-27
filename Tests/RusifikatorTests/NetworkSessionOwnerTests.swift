@@ -908,7 +908,7 @@ private final class ControlledNetworkProtocol: URLProtocol, @unchecked Sendable 
     static func complete(authorization: String, content: String) {
         guard let target = target(authorization) else { return }
         target.client?.urlProtocol(target, didReceive: HTTPURLResponse(url: target.request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])!, cacheStoragePolicy: .notAllowed)
-        let response = Data("{\"choices\":[{\"message\":{\"content\":\"\(content)\"}}]}".utf8)
+        let response = Data("{\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"content\":\"\(content)\"}}]}".utf8)
         target.client?.urlProtocol(target, didLoad: response)
         target.client?.urlProtocolDidFinishLoading(target)
         lock.withLock { active.removeAll { $0 === target } }

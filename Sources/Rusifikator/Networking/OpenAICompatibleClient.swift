@@ -150,18 +150,28 @@ struct OpenAICompatibleClient: Sendable {
             case let .streamed(text):
                 content = text
             case let .json(data):
+                let invalidError: APIError = partialPreviewEnabled
+                    ? .invalidStreamingResponse
+                    : .invalidResponse
                 let response: ChatCompletionResponse
                 do {
                     response = try JSONDecoder().decode(ChatCompletionResponse.self, from: data)
                 } catch {
-                    throw partialPreviewEnabled ? APIError.invalidStreamingResponse : APIError.invalidResponse
+                    throw invalidError
                 }
                 guard let choice = response.choices.first else {
                     throw APIError.emptyResponse
                 }
-                if let reason = choice.finishReason, reason != "stop" {
-                    throw partialPreviewEnabled ? APIError.invalidStreamingResponse : APIError.invalidResponse
+                guard response.choices.count == 1 else {
+                    throw invalidError
                 }
+                try ChatCompletionValidation.validateFinalChoice(
+                    index: choice.index,
+                    finishReason: choice.finishReason,
+                    hasToolCalls: choice.message.toolCalls != nil,
+                    hasFunctionCall: choice.message.functionCall != nil,
+                    error: invalidError
+                )
                 content = choice.message.content
             }
 

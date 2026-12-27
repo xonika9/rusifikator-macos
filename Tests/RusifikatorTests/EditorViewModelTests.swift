@@ -158,10 +158,10 @@ final class EditorViewModelTests: XCTestCase {
     func testIncompleteJSONResponseNeverCopiesRecordsHistoryOrRetries() async {
         defer { URLProtocolStub.reset() }
         let cases = [
-            ("length", #"{"choices":[{"finish_reason":"length","message":{"content":"TRUNCATED RESULT"}}]}"#),
-            ("content_filter", #"{"choices":[{"finish_reason":"content_filter","message":{"content":"FILTERED RESULT"}}]}"#),
-            ("max_tokens", #"{"choices":[{"finish_reason":"max_tokens","message":{"content":"INCOMPLETE RESULT"}}]}"#),
-            ("null-content", #"{"choices":[{"finish_reason":"stop","message":{"content":null}}]}"#)
+            ("length", #"{"choices":[{"index":0,"finish_reason":"length","message":{"content":"TRUNCATED RESULT"}}]}"#),
+            ("content_filter", #"{"choices":[{"index":0,"finish_reason":"content_filter","message":{"content":"FILTERED RESULT"}}]}"#),
+            ("max_tokens", #"{"choices":[{"index":0,"finish_reason":"max_tokens","message":{"content":"INCOMPLETE RESULT"}}]}"#),
+            ("null-content", #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":null}}]}"#)
         ]
         for partialPreviewEnabled in [false, true] {
             let expectedError = partialPreviewEnabled ? APIError.invalidStreamingResponse : APIError.invalidResponse

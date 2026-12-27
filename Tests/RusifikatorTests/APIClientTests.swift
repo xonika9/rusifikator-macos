@@ -64,7 +64,7 @@ final class APIClientTests: XCTestCase {
         var requestCount = 0
         URLProtocolStub.handler = { _ in
             lock.withLock { requestCount += 1 }
-            return .json(#"{"choices":[{"message":{"content":"unexpected"}}]}"#)
+            return .json(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"unexpected"}}]}"#)
         }
         let invalidBaseURLs = [
             "https://example.com:0/v1",
@@ -124,7 +124,7 @@ final class APIClientTests: XCTestCase {
             XCTAssertEqual(messages[1]["role"] as? String, "user")
             XCTAssertEqual(messages[1]["content"] as? String, "CURRENT")
 
-            return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
+            return .json(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово"}}]}"#)
         }
 
         let result = try await makeClient().clean(
@@ -154,8 +154,8 @@ final class APIClientTests: XCTestCase {
             let index = lock.withLock { bodies.count }
             return .json(
                 index == 1
-                    ? #"{"choices":[{"message":{"content":"FIRST RESULT"}}]}"#
-                    : #"{"choices":[{"message":{"content":"SECOND RESULT"}}]}"#
+                    ? #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"FIRST RESULT"}}]}"#
+                    : #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"SECOND RESULT"}}]}"#
             )
         }
 
@@ -193,7 +193,7 @@ final class APIClientTests: XCTestCase {
 
     func testSuccessTrimsEdgesAndPreservesInternalLineBreaks() async throws {
         URLProtocolStub.handler = { _ in
-            .json(#"{"choices":[{"message":{"content":" \nПервая строка\n\nВторая строка\t "}}]}"#)
+            .json(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":" \nПервая строка\n\nВторая строка\t "}}]}"#)
         }
 
         let result = try await performRequest()
@@ -216,7 +216,11 @@ final class APIClientTests: XCTestCase {
                 let data = try JSONSerialization.data(
                     withJSONObject: [
                         "choices": [
-                            ["message": ["content": responseContent]]
+                            [
+                                "index": 0,
+                                "finish_reason": "stop",
+                                "message": ["content": responseContent]
+                            ]
                         ]
                     ]
                 )
@@ -283,7 +287,7 @@ final class APIClientTests: XCTestCase {
             XCTAssertEqual(messages.count, 2)
             XCTAssertEqual(messages[0]["content"] as? String, "SYSTEM")
             XCTAssertEqual(messages[1]["content"] as? String, "Проверка.")
-            return .json(#"{"choices":[{"message":{"content":"ОК"}}]}"#)
+            return .json(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"ОК"}}]}"#)
         }
 
         try await makeClient().checkConnection(
@@ -327,7 +331,7 @@ final class APIClientTests: XCTestCase {
         await assertRequestThrows(.emptyResponse)
 
         URLProtocolStub.handler = { _ in
-            .json(#"{"choices":[{"message":{"content":"  "}}]}"#)
+            .json(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"  "}}]}"#)
         }
         await assertRequestThrows(.emptyResponse)
 
@@ -351,7 +355,7 @@ final class APIClientTests: XCTestCase {
         let messages = LockedMessages()
         URLProtocolStub.handler = { _ in
             lock.withLock { requestCount += 1 }
-            return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
+            return .json(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово"}}]}"#)
         }
         let client = OpenAICompatibleClient(
             protocolClasses: [URLProtocolStub.self],
@@ -403,7 +407,7 @@ final class APIClientTests: XCTestCase {
                 request.value(forHTTPHeaderField: "Authorization"),
                 "Bearer sk-valid-edge-key"
             )
-            return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
+            return .json(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово"}}]}"#)
         }
 
         let result = try await makeClient().clean(
@@ -419,9 +423,9 @@ final class APIClientTests: XCTestCase {
 
     func testJSONCompletionRejectsIncompleteFinishReasonsWithoutRetryOrProviderText() async {
         let cases = [
-            ("length", #"{"choices":[{"finish_reason":"length","message":{"content":"TRUNCATED RESULT"}}]}"#),
-            ("content_filter", #"{"choices":[{"finish_reason":"content_filter","message":{"content":"FILTERED RESULT"}}]}"#),
-            ("max_tokens", #"{"choices":[{"finish_reason":"max_tokens","message":{"content":"INCOMPLETE RESULT"}}]}"#)
+            ("length", #"{"choices":[{"index":0,"finish_reason":"length","message":{"content":"TRUNCATED RESULT"}}]}"#),
+            ("content_filter", #"{"choices":[{"index":0,"finish_reason":"content_filter","message":{"content":"FILTERED RESULT"}}]}"#),
+            ("max_tokens", #"{"choices":[{"index":0,"finish_reason":"max_tokens","message":{"content":"INCOMPLETE RESULT"}}]}"#)
         ]
         for partialPreviewEnabled in [false, true] {
             let expected = partialPreviewEnabled ? APIError.invalidStreamingResponse : APIError.invalidResponse
@@ -454,8 +458,8 @@ final class APIClientTests: XCTestCase {
 
     func testJSONCompletionRejectsNullContentWithoutRetryOrProviderText() async {
         let bodies = [
-            #"{"choices":[{"finish_reason":"stop","message":{"content":null}}]}"#,
-            #"{"choices":[{"message":{"content":null}}]}"#
+            #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":null}}]}"#,
+            #"{"choices":[{"index":0,"message":{"content":null}}]}"#
         ]
         for partialPreviewEnabled in [false, true] {
             let expected = partialPreviewEnabled ? APIError.invalidStreamingResponse : APIError.invalidResponse
@@ -484,11 +488,48 @@ final class APIClientTests: XCTestCase {
         }
     }
 
-    func testJSONCompletionAcceptsStopMissingAndNullFinishReasons() async throws {
+    func testJSONCompletionRejectsChoiceShapesOutsideStreamingContract() async {
+        let cases: [(label: String, body: String)] = [
+            ("missing finish_reason", #"{"choices":[{"index":0,"message":{"content":"Готово"}}]}"#),
+            ("null finish_reason", #"{"choices":[{"index":0,"finish_reason":null,"message":{"content":"Готово"}}]}"#),
+            ("nonzero index", #"{"choices":[{"index":1,"finish_reason":"stop","message":{"content":"Готово"}}]}"#),
+            ("missing index", #"{"choices":[{"finish_reason":"stop","message":{"content":"Готово"}}]}"#),
+            ("multiple choices", #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово"}},{"index":1,"finish_reason":"stop","message":{"content":"Готово"}}]}"#),
+            ("tool_calls", #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово","tool_calls":[]}}]}"#),
+            ("function_call", #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово","function_call":{}}}]}"#)
+        ]
+        for partialPreviewEnabled in [false, true] {
+            let expected = partialPreviewEnabled ? APIError.invalidStreamingResponse : APIError.invalidResponse
+            for (label, body) in cases {
+                let lock = NSLock()
+                var count = 0
+                URLProtocolStub.handler = { _ in
+                    lock.withLock { count += 1 }
+                    return .json(body)
+                }
+                do {
+                    _ = try await makeClient().clean(
+                        text: "SOURCE",
+                        baseURL: XCTUnwrap(URL(string: "https://example.com")),
+                        model: "model",
+                        apiKey: "key",
+                        partialPreviewEnabled: partialPreviewEnabled
+                    )
+                    XCTFail("Accepted invalid choice shape: \(label)")
+                } catch {
+                    XCTAssertEqual(error as? APIError, expected, label)
+                    XCTAssertEqual(error.localizedDescription, expected.localizedDescription, label)
+                    XCTAssertFalse(error.localizedDescription.contains("Готово"), label)
+                }
+                XCTAssertEqual(lock.withLock { count }, 1, label)
+            }
+        }
+    }
+
+    func testJSONCompletionAcceptsExplicitStopWithOptionalNullToolFields() async throws {
         let bodies = [
-            #"{"choices":[{"finish_reason":"stop","message":{"content":"Готово"}}]}"#,
-            #"{"choices":[{"message":{"content":"Готово"}}]}"#,
-            #"{"choices":[{"finish_reason":null,"message":{"content":"Готово"}}]}"#
+            #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово"}}]}"#,
+            #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово","tool_calls":null,"function_call":null}}]}"#
         ]
         for partialPreviewEnabled in [false, true] {
             for body in bodies {
@@ -578,7 +619,7 @@ final class APIClientTests: XCTestCase {
             if attempt == 1 {
                 throw URLError(.secureConnectionFailed)
             }
-            return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
+            return .json(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово"}}]}"#)
         }
 
         let requestID = fixedRequestID
@@ -652,7 +693,7 @@ final class APIClientTests: XCTestCase {
         )
         URLProtocolStub.handler = { _ in
             successClock.advance(by: .milliseconds(1_250))
-            return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
+            return .json(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово"}}]}"#)
         }
         let result = try await successClient.clean(
             text: "TEXT",
@@ -796,7 +837,7 @@ final class APIClientTests: XCTestCase {
             switch scenario {
             case .success:
                 URLProtocolStub.handler = { _ in
-                    .json(#"{"choices":[{"message":{"content":"\#(responseMarker)"}}]}"#)
+                    .json(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"\#(responseMarker)"}}]}"#)
                 }
                 expectedOutcome = .success
                 expectedError = nil
@@ -893,7 +934,7 @@ final class APIClientTests: XCTestCase {
                 requestCount += 1
             }
             _ = release.wait(timeout: .now() + 2)
-            return .json(#"{"choices":[{"message":{"content":"Поздно"}}]}"#)
+            return .json(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Поздно"}}]}"#)
         }
         let diagnostics = RecordedNetworkDiagnostics()
         let client = OpenAICompatibleClient(
@@ -1125,7 +1166,7 @@ final class APIClientTests: XCTestCase {
                             body: Data(body.utf8)
                         )
                     }
-                    return .json(#"{"choices":[{"message":{"content":"Готово"}}]}"#)
+                    return .json(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово"}}]}"#)
                 }
 
                 let result = try await makeClient().clean(
@@ -1210,7 +1251,7 @@ final class APIClientTests: XCTestCase {
         var count = 0
         URLProtocolStub.handler = { _ in
             lock.withLock { count += 1 }
-            return .json(#"{"choices":[{"message":{"content":"  \"Готово\"  "}}]}"#)
+            return .json(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"  \"Готово\"  "}}]}"#)
         }
         let result = try await makeClient().clean(text: "SOURCE", baseURL: URL(string: "https://example.com")!, model: "model", apiKey: "key", partialPreviewEnabled: true, onPreview: { previews.append($0) })
         XCTAssertEqual(result, "Готово")
@@ -1373,7 +1414,11 @@ final class APIClientTests: XCTestCase {
         let data = try JSONSerialization.data(
             withJSONObject: [
                 "choices": [
-                    ["message": ["content": content]]
+                    [
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": ["content": content]
+                    ]
                 ]
             ]
         )
@@ -1572,7 +1617,11 @@ private func isolationStubHandler(
         }
         let data = try JSONSerialization.data(
             withJSONObject: [
-                "choices": [["message": ["content": results[index]]]]
+                "choices": [[
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": ["content": results[index]]
+                ]]
             ]
         )
         return .init(body: data)

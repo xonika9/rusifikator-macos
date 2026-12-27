@@ -129,9 +129,15 @@ struct StreamingResponseDecoder {
         }
         event.removeAll(keepingCapacity: true)
         if chunk.choices.isEmpty { return }
-        guard chunk.choices.count == 1, let choice = chunk.choices.first,
-              choice.index == 0, choice.delta.toolCalls == nil,
-              choice.delta.functionCall == nil else { throw APIError.invalidStreamingResponse }
+        guard chunk.choices.count == 1, let choice = chunk.choices.first else {
+            throw APIError.invalidStreamingResponse
+        }
+        try ChatCompletionValidation.validateChoice(
+            index: choice.index,
+            hasToolCalls: choice.delta.toolCalls != nil,
+            hasFunctionCall: choice.delta.functionCall != nil,
+            error: .invalidStreamingResponse
+        )
         if let content = choice.delta.content, !content.isEmpty {
             guard !stopped else { throw APIError.invalidStreamingResponse }
             let count = content.utf8.count
@@ -145,7 +151,11 @@ struct StreamingResponseDecoder {
             }
         }
         if let reason = choice.finishReason {
-            guard reason == "stop", !stopped else { throw APIError.invalidStreamingResponse }
+            guard !stopped else { throw APIError.invalidStreamingResponse }
+            try ChatCompletionValidation.validateFinishReason(
+                reason,
+                error: .invalidStreamingResponse
+            )
             stopped = true
         }
     }
