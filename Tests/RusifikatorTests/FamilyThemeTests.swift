@@ -4,6 +4,7 @@ import XCTest
 @testable import Rusifikator
 
 /// Guards the design-system core shared by Bufer, Kontext, and Rusifikator.
+@MainActor
 final class FamilyThemeTests: XCTestCase {
     func testTextAndStatusColorsMeetWCAGAAInLightAndDark() throws {
         let surfaces: [(String, Color)] = [
