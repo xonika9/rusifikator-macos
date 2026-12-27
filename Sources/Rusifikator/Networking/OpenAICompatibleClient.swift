@@ -168,7 +168,7 @@ struct OpenAICompatibleClient: Sendable {
                 try ChatCompletionValidation.validateFinalChoice(
                     index: choice.index,
                     finishReason: choice.finishReason,
-                    hasToolCalls: choice.message.toolCalls != nil,
+                    hasToolCalls: choice.message.toolCalls?.isEmpty == false,
                     hasFunctionCall: choice.message.functionCall != nil,
                     error: invalidError
                 )

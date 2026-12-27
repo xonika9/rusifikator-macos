@@ -83,6 +83,34 @@ final class HistoryClipboardTests: XCTestCase {
 
     // MARK: - History list surface
 
+    func testCopyFailureMessageExpiresAutomaticallyAndDoesNotBlockLaterCopy() async {
+        let clipboard = RecordingClipboard()
+        let clock = ManualNetworkClock()
+        let confirmation = CopyConfirmation(clipboard: clipboard, clock: clock)
+
+        clipboard.succeeds = false
+        XCTAssertFalse(confirmation.copy("Текст"))
+        XCTAssertEqual(confirmation.failureMessage, CopyConfirmation.failedCopyMessage)
+        clock.advance(by: .milliseconds(1499))
+        await Task.yield()
+        XCTAssertEqual(confirmation.failureMessage, CopyConfirmation.failedCopyMessage)
+        clock.advance(by: .milliseconds(1))
+        let expired = await waitUntil { confirmation.failureMessage == nil }
+        XCTAssertTrue(expired)
+
+        clipboard.succeeds = false
+        XCTAssertFalse(confirmation.copy("Текст"))
+        XCTAssertEqual(confirmation.failureMessage, CopyConfirmation.failedCopyMessage)
+        clock.advance(by: .milliseconds(500))
+        clipboard.succeeds = true
+        XCTAssertTrue(confirmation.copy("Текст"))
+        XCTAssertNil(confirmation.failureMessage)
+        clock.advance(by: .milliseconds(1000))
+        await Task.yield()
+        XCTAssertNotNil(confirmation.copiedID)
+        XCTAssertNil(confirmation.failureMessage)
+    }
+
     func testHistoryListCopyConfirmationRequiresSuccessAndClearsPreviousOnFailure() {
         let clipboard = RecordingClipboard()
         let clock = ManualNetworkClock()

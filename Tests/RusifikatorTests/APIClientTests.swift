@@ -495,7 +495,8 @@ final class APIClientTests: XCTestCase {
             ("nonzero index", #"{"choices":[{"index":1,"finish_reason":"stop","message":{"content":"Готово"}}]}"#),
             ("missing index", #"{"choices":[{"finish_reason":"stop","message":{"content":"Готово"}}]}"#),
             ("multiple choices", #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово"}},{"index":1,"finish_reason":"stop","message":{"content":"Готово"}}]}"#),
-            ("tool_calls", #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово","tool_calls":[]}}]}"#),
+            ("tool_calls", #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово","tool_calls":[{"id":"call_1","type":"function"}]}}]}"#),
+            ("tool_calls object", #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово","tool_calls":{}}}]}"#),
             ("function_call", #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово","function_call":{}}}]}"#)
         ]
         for partialPreviewEnabled in [false, true] {
@@ -526,10 +527,12 @@ final class APIClientTests: XCTestCase {
         }
     }
 
-    func testJSONCompletionAcceptsExplicitStopWithOptionalNullToolFields() async throws {
+    func testJSONCompletionAcceptsExplicitStopWithEmptyToolCallsOrNullOptionalFields() async throws {
         let bodies = [
             #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово"}}]}"#,
-            #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово","tool_calls":null,"function_call":null}}]}"#
+            #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово","tool_calls":null,"function_call":null}}]}"#,
+            #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово","tool_calls":[]}}]}"#,
+            #"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Готово","tool_calls":[],"function_call":null}}]}"#
         ]
         for partialPreviewEnabled in [false, true] {
             for body in bodies {

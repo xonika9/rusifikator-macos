@@ -33,12 +33,18 @@ final class CopyConfirmation {
     @discardableResult
     func copy(_ text: String, id: UUID = UUID()) -> Bool {
         guard clipboard.copy(text) else {
-            clear()
+            copiedID = nil
             failureMessage = Self.failedCopyMessage
+            scheduleReset()
             return false
         }
         failureMessage = nil
         copiedID = id
+        scheduleReset()
+        return true
+    }
+
+    private func scheduleReset() {
         confirmationTask?.cancel()
         let token = UUID()
         confirmationToken = token
@@ -52,10 +58,10 @@ final class CopyConfirmation {
                 return
             }
             self.copiedID = nil
+            self.failureMessage = nil
             self.confirmationToken = nil
             self.confirmationTask = nil
         }
-        return true
     }
 
     func clear() {

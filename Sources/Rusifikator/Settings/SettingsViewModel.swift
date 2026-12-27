@@ -123,6 +123,8 @@ final class SettingsViewModel {
     @ObservationIgnored private var saveFailureOrder = 0
     @ObservationIgnored private var saveSuccessOrder = 0
     @ObservationIgnored private var failedLoginItemTarget: Bool?
+    @ObservationIgnored private var pendingDiscardOnSaveCompletion = false
+    @ObservationIgnored private var isApplyingSaveResult = false
 
     init(
         store: SettingsStore = SettingsStore(),
@@ -230,10 +232,12 @@ final class SettingsViewModel {
             loadMessage = nil
             let unchanged = generation == draftGeneration
             if unchanged {
-                draftProviderURL = values.urlString
-                draftModel = values.model
-                draftPartialPreviewEnabled = partialPreviewEnabled
-                draftAPIKey = effectiveKey
+                applySaveResult {
+                    draftProviderURL = values.urlString
+                    draftModel = values.model
+                    draftPartialPreviewEnabled = partialPreviewEnabled
+                    draftAPIKey = effectiveKey
+                }
             }
             saveState = unchanged ? .success : .idle
             if unchanged {
@@ -339,12 +343,16 @@ final class SettingsViewModel {
             let unchanged = generation == draftGeneration
             let keyUnchanged = keyGeneration == draftAPIKeyGeneration
             if unchanged {
-                draftProviderURL = store.providerURLString
-                draftModel = store.model
-                draftPartialPreviewEnabled = store.partialPreviewEnabled
+                applySaveResult {
+                    draftProviderURL = store.providerURLString
+                    draftModel = store.model
+                    draftPartialPreviewEnabled = store.partialPreviewEnabled
+                }
             }
             if keyUnchanged {
-                draftAPIKey = ""
+                applySaveResult {
+                    draftAPIKey = ""
+                }
             }
             loadMessage = nil
             saveState = unchanged && keyUnchanged ? .success : .idle
@@ -354,7 +362,9 @@ final class SettingsViewModel {
         } catch {
             if error as? CredentialStoreError == .partialKeyDeletion,
                keyGeneration == draftAPIKeyGeneration {
-                draftAPIKey = ""
+                applySaveResult {
+                    draftAPIKey = ""
+                }
             }
             failSave(error)
         }
@@ -362,7 +372,17 @@ final class SettingsViewModel {
 
     func discardDraftChanges() {
         showsAPIKey = false
+        if isSaving {
+            if !isShuttingDown {
+                pendingDiscardOnSaveCompletion = true
+            }
+            return
+        }
         guard canChangeAppliedSettings else { return }
+        applyDiscard()
+    }
+
+    private func applyDiscard() {
         invalidateConnectionCheck()
         connectionState = .idle
         saveState = .idle
@@ -401,6 +421,12 @@ final class SettingsViewModel {
     private func finishSaving() {
         activeWrite = nil
         isSaving = false
+        if pendingDiscardOnSaveCompletion {
+            pendingDiscardOnSaveCompletion = false
+            if !isShuttingDown {
+                applyDiscard()
+            }
+        }
         let waiters = saveWaiters
         saveWaiters.removeAll()
         for waiter in waiters { waiter.resume() }
@@ -555,10 +581,17 @@ final class SettingsViewModel {
     }
 
     private func draftDidChange() {
+        pendingDiscardOnSaveCompletion = pendingDiscardOnSaveCompletion && isApplyingSaveResult
         draftGeneration += 1
         invalidateConnectionCheck()
         connectionState = .idle
         saveState = .idle
+    }
+
+    private func applySaveResult(_ changes: () -> Void) {
+        isApplyingSaveResult = true
+        changes()
+        isApplyingSaveResult = false
     }
 
     private func invalidateConnectionCheck() {

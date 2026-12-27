@@ -997,6 +997,47 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(deletes, 0)
     }
 
+    func testDiscardDuringInFlightSaveClearsLaterDraftEditsAfterCommit() async {
+        let store = SettingsStore(defaults: defaults)
+        let credentials = ControlledSettingsCredentials()
+        let model = makeModel(store: store, credentials: credentials)
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
+        await credentials.finishRead(0, key: nil)
+        await model.waitForInitialLoad()
+
+        model.draftProviderURL = "https://saved.example/v1"
+        model.draftModel = "saved/model"
+        model.draftAPIKey = "saved-key"
+        model.draftPartialPreviewEnabled = true
+        let save = Task { await model.save() }
+        guard await credentials.waitForWrite() else { return }
+        XCTAssertTrue(model.isSaving)
+
+        model.draftModel = "late/edit"
+        model.draftAPIKey = "late-key"
+        model.discardDraftChanges()
+        XCTAssertTrue(model.isSaving)
+        XCTAssertEqual(model.draftModel, "late/edit")
+
+        await credentials.finishWrite()
+        let close = await save.value
+        guard await credentials.waitForReads(2) else { return }
+        await credentials.finishRead(1, key: "saved-key")
+        await model.waitForInitialLoad()
+
+        XCTAssertFalse(close)
+        XCTAssertFalse(model.isSaving)
+        XCTAssertEqual(store.providerURLString, "https://saved.example/v1")
+        XCTAssertEqual(store.model, "saved/model")
+        XCTAssertTrue(store.partialPreviewEnabled)
+        XCTAssertEqual(model.draftProviderURL, "https://saved.example/v1")
+        XCTAssertEqual(model.draftModel, "saved/model")
+        XCTAssertTrue(model.draftPartialPreviewEnabled)
+        XCTAssertEqual(model.draftAPIKey, "saved-key")
+        XCTAssertEqual(model.saveState, .idle)
+    }
+
     func testLateInitialAndDiscardLoadsCannotReplaceNewDraft() async {
         let credentials = ControlledSettingsCredentials()
         let model = makeModel(credentials: credentials)

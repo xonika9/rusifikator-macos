@@ -46,7 +46,7 @@ final class StreamingResponseTests: XCTestCase {
         let invalid = [
             #"{"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}"#,
             #"{"choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}"#,
-            #"{"choices":[{"index":0,"delta":{"tool_calls":[]}}]}"#,
+            #"{"choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_1"}]}}]}"#,
             #"{"choices":[{"index":0,"delta":{"function_call":{}}}]}"#,
             #"{"choices":[{"index":1,"delta":{"content":"wrong"}}]}"#,
             #"{"choices":[{"index":0,"delta":{}},{"index":1,"delta":{}}]}"#,
@@ -89,6 +89,26 @@ final class StreamingResponseTests: XCTestCase {
                 _ = try decoder.finish()
                 XCTFail("Incomplete or multiline DONE must not confirm a stream")
             } catch { XCTAssertEqual(error as? APIError, .invalidStreamingResponse) }
+        }
+    }
+
+    func testEmptyToolCallsArrayIsAcceptedWithStopReason() throws {
+        let payloads = [
+            #"{"choices":[{"index":0,"delta":{"content":"Готово","tool_calls":[]}}]}"#,
+            #"{"choices":[{"index":0,"delta":{"tool_calls":[]},"finish_reason":"stop"}]}"#
+        ]
+        for useFallback in [false, true] {
+            var body = ""
+            for payload in payloads {
+                let wire = useFallback
+                    ? payload.replacingOccurrences(of: "\"choices\"", with: "\"\\u0063hoices\"")
+                    : payload
+                body += "data: " + wire + "\n\n"
+            }
+            body += "data: [DONE]\n\n"
+            var decoder = StreamingResponseDecoder()
+            XCTAssertEqual(try decoder.append(Data(body.utf8)), "Готово")
+            XCTAssertEqual(try decoder.finish(), "Готово")
         }
     }
 
@@ -163,9 +183,12 @@ final class StreamingResponseTests: XCTestCase {
             .init("high surrogate before non-low", payload: #"{"choices":[{"index":0,"delta":{"content":"\ud83d\u0041"}}]}"#, expected: .error(.invalidStreamingResponse)),
             .init("invalid escape in content", payload: #"{"choices":[{"index":0,"delta":{"content":"a\qb"}}]}"#, expected: .error(.invalidStreamingResponse)),
             .init("raw control in content", payload: "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\u{1}b\"}}]}", expected: .error(.invalidStreamingResponse)),
-            .init("tool_calls array", payload: #"{"choices":[{"index":0,"delta":{"tool_calls":[]}}]}"#, expected: .error(.invalidStreamingResponse)),
+            .init("tool_calls empty array", payload: #"{"choices":[{"index":0,"delta":{"content":"ok","tool_calls":[]}}]}"#, expected: .text("baseok")),
+            .init("tool_calls spaced empty array", payload: #"{"choices":[{"index":0,"delta":{"content":"ok","tool_calls":[ ]}}]}"#, expected: .text("baseok")),
+            .init("tool_calls non-empty array", payload: #"{"choices":[{"index":0,"delta":{"content":"x","tool_calls":[{"id":"call_1"}]}}]}"#, expected: .error(.invalidStreamingResponse)),
             .init("function_call object", payload: #"{"choices":[{"index":0,"delta":{"function_call":{}}}]}"#, expected: .error(.invalidStreamingResponse)),
             .init("tool_calls number", payload: #"{"choices":[{"index":0,"delta":{"content":"x","tool_calls":5}}]}"#, expected: .error(.invalidStreamingResponse)),
+            .init("tool_calls object", payload: #"{"choices":[{"index":0,"delta":{"content":"x","tool_calls":{}}}]}"#, expected: .error(.invalidStreamingResponse)),
             .init("function_call string", payload: #"{"choices":[{"index":0,"delta":{"content":"x","function_call":"y"}}]}"#, expected: .error(.invalidStreamingResponse)),
             .init("boolean index", payload: #"{"choices":[{"index":false,"delta":{"content":"wrong"}}]}"#, expected: .error(.invalidStreamingResponse)),
             .init("string index", payload: #"{"choices":[{"index":"0","delta":{"content":"wrong"}}]}"#, expected: .error(.invalidStreamingResponse)),

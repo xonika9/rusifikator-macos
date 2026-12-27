@@ -38,20 +38,44 @@ extension View {
         _ message: String?,
         clear: @escaping () -> Void
     ) -> some View {
-        alert(
-            "Копирование не удалось",
-            isPresented: Binding(
-                get: { message != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        clear()
+        modifier(CopyFailureAlertModifier(message: message, clear: clear))
+    }
+}
+
+private struct CopyFailureAlertModifier: ViewModifier {
+    let message: String?
+    let clear: () -> Void
+
+    // The confirmation auto-clears its transient toast state; keep an alert
+    // visible until the person dismisses it explicitly.
+    @State private var presentedMessage: String?
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                "Копирование не удалось",
+                isPresented: Binding(
+                    get: { presentedMessage != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            dismiss()
+                        }
                     }
+                )
+            ) {
+                Button("ОК", role: .cancel, action: dismiss)
+            } message: {
+                Text(presentedMessage ?? message ?? CopyConfirmation.failedCopyMessage)
+            }
+            .onChange(of: message, initial: true) { _, newValue in
+                if let newValue {
+                    presentedMessage = newValue
                 }
-            )
-        ) {
-            Button("ОК", role: .cancel, action: clear)
-        } message: {
-            Text(message ?? CopyConfirmation.failedCopyMessage)
-        }
+            }
+    }
+
+    private func dismiss() {
+        presentedMessage = nil
+        clear()
     }
 }

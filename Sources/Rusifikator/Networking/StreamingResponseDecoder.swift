@@ -134,7 +134,7 @@ struct StreamingResponseDecoder {
         }
         try ChatCompletionValidation.validateChoice(
             index: choice.index,
-            hasToolCalls: choice.delta.toolCalls != nil,
+            hasToolCalls: choice.delta.toolCalls?.isEmpty == false,
             hasFunctionCall: choice.delta.functionCall != nil,
             error: .invalidStreamingResponse
         )
@@ -367,7 +367,19 @@ struct StreamingResponseDecoder {
                         guard !sawContent, parseStringOrNull(into: &content) else { return nil }
                         sawContent = true
                     } else if keyMatches(key, "tool_calls") {
-                        guard !sawToolCalls, current == 0x6E, skipLiteral("null") else { return nil }
+                        guard !sawToolCalls else { return nil }
+                        if current == 0x6E {
+                            guard skipLiteral("null") else { return nil }
+                        } else if current == 0x5B {
+                            // Only an empty array is harmless; non-empty arrays fall back
+                            // to JSONDecoder so validation rejects them consistently.
+                            index += 1
+                            skipWhitespace()
+                            guard current == 0x5D else { return nil }
+                            index += 1
+                        } else {
+                            return nil
+                        }
                         sawToolCalls = true
                     } else if keyMatches(key, "function_call") {
                         guard !sawFunctionCall, current == 0x6E, skipLiteral("null") else { return nil }
