@@ -361,6 +361,25 @@ final class SettingsStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testMainLoginItemWithoutFallbackReportsUnavailableAndRefusesRegistration() throws {
+        let system = FakeSystemLoginItemService(status: .notFound)
+        let service = MainAppLoginItemService(service: system, fallback: nil)
+
+        XCTAssertEqual(service.status, .unavailable)
+        XCTAssertThrowsError(try service.register()) { error in
+            guard let loginItemError = error as? LoginItemError,
+                  case .applicationMustBeInstalled = loginItemError
+            else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+        XCTAssertEqual(system.registerCallCount, 0)
+
+        try service.unregister()
+        XCTAssertEqual(system.unregisterCallCount, 0)
+    }
+
+    @MainActor
     func testLaunchAgentRepairsAndRemovesOwnedPlistWithStaleExecutable() throws {
         let directory = makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
