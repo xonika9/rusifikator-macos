@@ -36,21 +36,24 @@ require_sparkle_tools() {
   }
 }
 
+# Exit 125 marks wrapper/configuration errors so callers can tell them apart from
+# the wrapped command itself failing.
 run_with_timeout() {
   local seconds=$1
   local label=$2
   shift 2
+  local wrapper_error_status=125
   [[ "$seconds" =~ '^[1-9][0-9]*$' ]] || {
     print -u2 "Timeout for $label must be a positive integer number of seconds, got: $seconds"
-    return 1
+    return "$wrapper_error_status"
   }
   (( $# > 0 )) || {
     print -u2 "Timed out operation requires a command for $label"
-    return 1
+    return "$wrapper_error_status"
   }
   if ! command -v python3 >/dev/null 2>&1; then
     print -u2 "Required tool is missing: python3"
-    return 1
+    return "$wrapper_error_status"
   fi
   python3 - "$seconds" "$label" "$@" <<'PY'
 import os

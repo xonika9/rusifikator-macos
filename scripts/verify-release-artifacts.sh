@@ -145,6 +145,9 @@ run_with_timeout "$keychain_timeout_seconds" "sign_update" \
   || sign_update_status=$?
 if (( sign_update_status != 0 )); then
   (( sign_update_status == 124 )) && exit 124
+  if (( sign_update_status == 125 || sign_update_status == 127 )); then
+    fail "Could not run the signature verifier sign_update"
+  fi
   fail "The disk image does not match the published signature"
 fi
 

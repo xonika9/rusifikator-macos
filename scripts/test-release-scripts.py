@@ -449,7 +449,7 @@ class ReleaseScriptTests(unittest.TestCase):
         for bad in ("0", "-3", "abc"):
             with self.subTest(seconds=bad):
                 res = call(f"run_with_timeout {bad} probe /usr/bin/true")
-                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(res.returncode, 125, res.stderr)
                 self.assertIn("positive integer", res.stderr)
 
     def test_run_with_timeout_kills_process_group_on_timeout(self):
@@ -731,6 +731,23 @@ print -r -- fixture-disk-image > "$dmg_path"
         result = self.run_script("verify-release-artifacts.sh", downloaded)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("signature", result.stderr)
+
+    def test_runner_errors_are_not_reported_as_signature_mismatch(self):
+        downloaded = self.root / "downloaded-runner-error"
+        self.make_artifacts(downloaded)
+        result = self.run_script(
+            "verify-release-artifacts.sh", downloaded,
+            env=dict(os.environ, RUSIFIKATOR_KEYCHAIN_TIMEOUT_SECONDS="0"),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("positive integer", result.stderr)
+        self.assertNotIn("does not match the published signature", result.stderr)
+
+        write_executable(self.tools / "sign_update", "#!/nonexistent/interpreter\n")
+        result = self.run_script("verify-release-artifacts.sh", downloaded)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Could not run the signature verifier sign_update", result.stderr)
+        self.assertNotIn("does not match the published signature", result.stderr)
 
     def test_downloaded_checksums_are_checked(self):
         downloaded = self.root / "downloaded"
