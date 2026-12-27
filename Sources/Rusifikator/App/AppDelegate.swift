@@ -153,6 +153,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
+        if !isTerminating, coordinator.page == .settings {
+            settings.discardDraftChanges()
+        }
         coordinator.endSettingsPresentation()
         settings.hideAPIKey()
         editor.popoverDidHide()

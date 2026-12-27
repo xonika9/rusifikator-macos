@@ -279,6 +279,65 @@ final class AppLaunchTests: XCTestCase {
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
     }
 
+    func testPopoverCloseDiscardsUnsavedSettingsDraftsAndKeepsSavedSettings() async {
+        let delegate = makeDelegate()
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        defer { delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)) }
+        delegate.openSettings()
+        delegate.settings.settingsDidAppear()
+        await delegate.settings.waitForInitialLoad()
+
+        delegate.settings.draftProviderURL = "https://saved.example/v1"
+        delegate.settings.draftModel = "saved/model"
+        delegate.settings.draftPartialPreviewEnabled = true
+        let saved = await delegate.settings.save()
+        XCTAssertTrue(saved)
+
+        delegate.settings.showsAPIKey = true
+        delegate.settings.draftProviderURL = "https://draft.example/v1"
+        delegate.settings.draftModel = "draft/model"
+        delegate.settings.draftAPIKey = "draft-secret"
+        delegate.settings.draftPartialPreviewEnabled = false
+
+        delegate.popoverDidClose(Notification(name: NSPopover.didCloseNotification))
+
+        XCTAssertFalse(delegate.settings.showsAPIKey)
+        XCTAssertNil(delegate.coordinator.settingsPresentation)
+        XCTAssertEqual(delegate.settings.draftProviderURL, "https://saved.example/v1")
+        XCTAssertEqual(delegate.settings.draftModel, "saved/model")
+        XCTAssertTrue(delegate.settings.draftPartialPreviewEnabled)
+        XCTAssertEqual(delegate.settings.draftAPIKey, "")
+        XCTAssertEqual(delegate.settings.saveState, .idle)
+
+        delegate.openSettings()
+        delegate.settings.settingsDidAppear()
+        await delegate.settings.waitForInitialLoad()
+        XCTAssertEqual(delegate.settings.draftProviderURL, "https://saved.example/v1")
+        XCTAssertEqual(delegate.settings.draftModel, "saved/model")
+        XCTAssertTrue(delegate.settings.draftPartialPreviewEnabled)
+    }
+
+    func testPopoverCloseDuringShutdownKeepsUnsavedSettingsDraft() {
+        let delegate = makeDelegate()
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        defer { delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)) }
+        delegate.openSettings()
+        delegate.settings.draftProviderURL = "https://draft.example/v1"
+        delegate.settings.draftModel = "draft/model"
+        delegate.settings.draftAPIKey = "draft-secret"
+        let savedPreview = delegate.settings.draftPartialPreviewEnabled
+        delegate.settings.draftPartialPreviewEnabled = !savedPreview
+        delegate.settings.beginShutdown()
+
+        delegate.popoverDidClose(Notification(name: NSPopover.didCloseNotification))
+
+        XCTAssertEqual(delegate.settings.draftProviderURL, "https://draft.example/v1")
+        XCTAssertEqual(delegate.settings.draftModel, "draft/model")
+        XCTAssertEqual(delegate.settings.draftAPIKey, "draft-secret")
+        XCTAssertEqual(delegate.settings.draftPartialPreviewEnabled, !savedPreview)
+        XCTAssertNil(delegate.coordinator.settingsPresentation)
+    }
+
     func testUpdaterReportsForwardToViewModelAndStopAfterTermination() {
         let scheduler = LaunchScheduler()
         var deliverReport: ((UpdateReport) -> Void)?
