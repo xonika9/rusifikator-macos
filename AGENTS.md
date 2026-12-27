@@ -120,9 +120,9 @@ changes.
 
 Performance notes for this repository live in `docs/research/performance/`.
 
-- Before changing code for speed, memory, load, or cost, read `docs/research/performance/README.md`, `docs/research/performance/findings.md`, and the recent entries of `docs/research/performance/journal.md`; do not retry an approach the journal records as rejected without new evidence.
+- Before changing code for speed, memory, load, or cost, read `docs/research/performance/README.md`, `docs/research/performance/architecture-options.md`, the recent entries of `docs/research/performance/journal.md`, and relevant reports in `docs/research/performance/audits/`; do not retry an approach the journal records as rejected without new evidence.
 - Keep any wait, retry, or limit that the notes or a code comment mark as a guard, unless the condition it protects is handled another way.
-- Claim a performance gain only with before-and-after numbers measured as `docs/research/performance/README.md` describes, and record the attempt in the journal, including reverted ones. When the change fixes a finding in `docs/research/performance/findings.md`, set it to `fixed` and name the check.
+- Claim a performance gain only with before-and-after numbers measured as `docs/research/performance/README.md` describes, and record the attempt in the journal, including reverted ones. When the change addresses an issue recorded in the journal or an audit report, name the check in the journal entry.
 <!-- x9-performance:end -->
 
 <!-- x9-context-files-generator:execution:start -->
