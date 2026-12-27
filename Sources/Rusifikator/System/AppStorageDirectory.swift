@@ -3,7 +3,8 @@ import Foundation
 enum AppStorageDirectory {
     static let dataDirectoryEnvironmentKey = "RUSIFIKATOR_DATA_DIR"
 
-    static func defaultURL(fileManager: FileManager = .default) -> URL {
+    static func defaultURL() -> URL {
+        let fileManager = FileManager.default
         let applicationSupport = fileManager.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
@@ -32,7 +33,6 @@ enum AppStorageDirectory {
     }
 
     static func url(
-        fileManager: FileManager = .default,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL {
         if let override = validatedOverrideDirectoryURL(
@@ -40,6 +40,6 @@ enum AppStorageDirectory {
         ) {
             return override
         }
-        return defaultURL(fileManager: fileManager)
+        return defaultURL()
     }
 }

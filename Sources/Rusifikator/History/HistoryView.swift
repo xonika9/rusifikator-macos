@@ -1,33 +1,6 @@
 import Observation
 import SwiftUI
 
-@Observable
-@MainActor
-final class HistoryCopyConfirmation {
-    @ObservationIgnored
-    private let confirmation: CopyConfirmation
-
-    var copiedEntryID: HistoryEntry.ID? {
-        confirmation.copiedID
-    }
-
-    init(
-        clipboard: any ClipboardService = SystemClipboardService(),
-        clock: any NetworkClock = ContinuousNetworkClock()
-    ) {
-        confirmation = CopyConfirmation(clipboard: clipboard, clock: clock)
-    }
-
-    @discardableResult
-    func copy(_ entry: HistoryEntry) -> Bool {
-        confirmation.copy(entry.result, id: entry.id)
-    }
-
-    func clear() {
-        confirmation.clear()
-    }
-}
-
 struct HistoryRetryButton: View {
     let history: HistoryStore
 
@@ -65,21 +38,16 @@ struct HistoryView: View {
 
     @State private var clearConfirmationVisible = false
     @State private var clearErrorVisible = false
-    @State private var copyConfirmation: HistoryCopyConfirmation
+    @State private var copyConfirmation = CopyConfirmation()
 
     init(
         history: HistoryStore,
         close: @escaping () -> Void,
-        openEntry: @escaping (HistoryEntry.ID) -> Void,
-        clipboard: any ClipboardService = SystemClipboardService(),
-        clock: any NetworkClock = ContinuousNetworkClock()
+        openEntry: @escaping (HistoryEntry.ID) -> Void
     ) {
         self.history = history
         self.close = close
         self.openEntry = openEntry
-        _copyConfirmation = State(
-            initialValue: HistoryCopyConfirmation(clipboard: clipboard, clock: clock)
-        )
     }
 
     var body: some View {
@@ -263,7 +231,7 @@ struct HistoryView: View {
 
     private func copyButton(for entry: HistoryEntry) -> some View {
         CopyTextButton(
-            isConfirming: copyConfirmation.copiedEntryID == entry.id
+            isConfirming: copyConfirmation.copiedID == entry.id
         ) {
             copy(entry)
         }
@@ -271,7 +239,7 @@ struct HistoryView: View {
     }
 
     private func copy(_ entry: HistoryEntry) {
-        copyConfirmation.copy(entry)
+        copyConfirmation.copy(entry.result, id: entry.id)
     }
 
     private func accessibilityPreview(for entry: HistoryEntry) -> String {
@@ -323,19 +291,14 @@ struct HistoryDetailView: View {
     let entry: HistoryEntry
     let close: () -> Void
 
-    @State private var copyConfirmation: HistoryCopyConfirmation
+    @State private var copyConfirmation = CopyConfirmation()
 
     init(
         entry: HistoryEntry,
-        close: @escaping () -> Void,
-        clipboard: any ClipboardService = SystemClipboardService(),
-        clock: any NetworkClock = ContinuousNetworkClock()
+        close: @escaping () -> Void
     ) {
         self.entry = entry
         self.close = close
-        _copyConfirmation = State(
-            initialValue: HistoryCopyConfirmation(clipboard: clipboard, clock: clock)
-        )
     }
 
     var body: some View {
@@ -408,7 +371,7 @@ struct HistoryDetailView: View {
         )
         .overlay(alignment: .topTrailing) {
             CopyTextButton(
-                isConfirming: copyConfirmation.copiedEntryID == entry.id,
+                isConfirming: copyConfirmation.copiedID == entry.id,
                 surface: AppTheme.surface,
                 action: copy
             )
@@ -418,7 +381,7 @@ struct HistoryDetailView: View {
     }
 
     private func copy() {
-        copyConfirmation.copy(entry)
+        copyConfirmation.copy(entry.result, id: entry.id)
     }
 
     private static let dateFormatter: DateFormatter = {

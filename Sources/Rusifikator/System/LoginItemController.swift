@@ -72,22 +72,19 @@ final class MainAppLoginItemService: LoginItemServicing {
     private let service: any SystemLoginItemServicing
     private let fallback: LaunchAgentLoginItemService?
 
-    convenience init(
-        bundle: Bundle = .main,
-        fileManager: FileManager = .default
-    ) {
+    convenience init() {
+        let bundle = Bundle.main
         let fallback: LaunchAgentLoginItemService?
         if let executableURL = bundle.executableURL,
            bundle.bundleURL.standardizedFileURL.path.hasPrefix("/Applications/") {
             let identifier = bundle.bundleIdentifier ?? InstanceIdentity.fallbackBundleIdentifier
-            let plistURL = fileManager.homeDirectoryForCurrentUser
+            let plistURL = FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
                 .appendingPathComponent("\(identifier).plist")
             fallback = LaunchAgentLoginItemService(
                 plistURL: plistURL,
                 executableURL: executableURL,
-                bundleIdentifier: identifier,
-                fileManager: fileManager
+                bundleIdentifier: identifier
             )
         } else {
             fallback = nil
@@ -148,18 +145,15 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
     private let plistURL: URL
     private let executableURL: URL
     private let bundleIdentifier: String
-    private let fileManager: FileManager
 
     init(
         plistURL: URL,
         executableURL: URL,
-        bundleIdentifier: String,
-        fileManager: FileManager = .default
+        bundleIdentifier: String
     ) {
         self.plistURL = plistURL
         self.executableURL = executableURL
         self.bundleIdentifier = bundleIdentifier
-        self.fileManager = fileManager
     }
 
     var status: LoginItemController.Status {
@@ -186,7 +180,7 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
     }
 
     func register() throws {
-        if fileManager.fileExists(atPath: plistURL.path) {
+        if FileManager.default.fileExists(atPath: plistURL.path) {
             guard ownedPlist() != nil else {
                 throw LoginItemError.foreignLaunchAgent
             }
@@ -202,13 +196,13 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
             format: .xml,
             options: 0
         )
-        try fileManager.createDirectory(
+        try FileManager.default.createDirectory(
             at: plistURL.deletingLastPathComponent(),
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
         try data.write(to: plistURL, options: .atomic)
-        try fileManager.setAttributes(
+        try FileManager.default.setAttributes(
             [.posixPermissions: 0o600],
             ofItemAtPath: plistURL.path
         )
@@ -219,7 +213,7 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
             return
         }
         do {
-            try fileManager.removeItem(at: plistURL)
+            try FileManager.default.removeItem(at: plistURL)
         } catch let error as CocoaError where error.code == .fileNoSuchFile {
             return
         }

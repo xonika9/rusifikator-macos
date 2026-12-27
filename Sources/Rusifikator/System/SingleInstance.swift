@@ -8,19 +8,16 @@ final class InstanceLock {
     }
 
     private let url: URL
-    private let fileManager: FileManager
     private let flockOperation: @Sendable (Int32, Int32) -> Int32
     private var descriptor: Int32 = -1
 
     init(
         url: URL,
-        fileManager: FileManager = .default,
         flockOperation: @escaping @Sendable (Int32, Int32) -> Int32 = { descriptor, operation in
             flock(descriptor, operation)
         }
     ) {
         self.url = url
-        self.fileManager = fileManager
         self.flockOperation = flockOperation
     }
 
@@ -40,7 +37,7 @@ final class InstanceLock {
         }
 
         do {
-            try fileManager.createDirectory(
+            try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
@@ -94,14 +91,10 @@ enum InstanceIdentity {
 
     static func lockURL(
         bundleIdentifier: String,
-        fileManager: FileManager = .default,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL {
-        AppStorageDirectory.url(
-            fileManager: fileManager,
-            environment: environment
-        )
-        .appendingPathComponent("\(bundleIdentifier).instance.lock")
+        AppStorageDirectory.url(environment: environment)
+            .appendingPathComponent("\(bundleIdentifier).instance.lock")
     }
 
     static func activationNotificationName(

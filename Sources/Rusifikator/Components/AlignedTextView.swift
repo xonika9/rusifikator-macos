@@ -116,7 +116,6 @@ struct AlignedTextView: NSViewRepresentable {
 
     private func configureStaticProperties(_ container: AlignedTextContainer) {
         let textView = container.textView
-        textView.isSelectable = true
         textView.textColor = NSColor(AppTheme.text)
         textView.insertionPointColor = NSColor(AppTheme.accent)
         textView.font = .systemFont(ofSize: 13)

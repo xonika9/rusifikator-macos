@@ -128,29 +128,7 @@ enum NetworkDiagnosticOutcome: Equatable, Sendable {
     var isFailure: Bool { self != .success }
 
     var label: String {
-        switch self {
-        case .success: "success"
-        case .missingAPIKey: "missingAPIKey"
-        case .invalidAPIKey: "invalidAPIKey"
-        case .invalidURL: "invalidURL"
-        case .unauthorized: "unauthorized"
-        case .forbidden: "forbidden"
-        case .notFound: "notFound"
-        case .httpTimeout: "httpTimeout"
-        case .clientTimeout: "clientTimeout"
-        case .networkTimeout: "networkTimeout"
-        case .secureConnectionFailed: "secureConnectionFailed"
-        case .rateLimited: "rateLimited"
-        case .serverError: "serverError"
-        case let .httpError(statusCode): "httpError(\(statusCode))"
-        case .transport: "transport"
-        case .invalidResponse: "invalidResponse"
-        case .invalidStreamingResponse: "invalidStreamingResponse"
-        case .emptyResponse: "emptyResponse"
-        case .responseTooLarge: "responseTooLarge"
-        case .unsafeRedirect: "unsafeRedirect"
-        case .cancelled: "cancelled"
-        }
+        String(describing: self)
     }
 }
 

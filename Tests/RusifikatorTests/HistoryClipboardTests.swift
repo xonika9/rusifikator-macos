@@ -66,44 +66,44 @@ final class HistoryClipboardTests: XCTestCase {
     func testHistoryListCopyConfirmationRequiresSuccessAndClearsPreviousOnFailure() {
         let clipboard = RecordingClipboard()
         let clock = ManualNetworkClock()
-        let confirmation = HistoryCopyConfirmation(clipboard: clipboard, clock: clock)
+        let confirmation = CopyConfirmation(clipboard: clipboard, clock: clock)
         let first = HistoryEntry(source: "Первый исходник", result: "Первый результат")
         let second = HistoryEntry(source: "Второй исходник", result: "Второй результат")
 
         clipboard.succeeds = true
-        confirmation.copy(first)
-        XCTAssertEqual(confirmation.copiedEntryID, first.id)
+        confirmation.copy(first.result, id: first.id)
+        XCTAssertEqual(confirmation.copiedID, first.id)
         XCTAssertEqual(clipboard.values, ["Первый результат"])
 
         clipboard.succeeds = false
-        confirmation.copy(second)
-        XCTAssertNil(confirmation.copiedEntryID)
+        confirmation.copy(second.result, id: second.id)
+        XCTAssertNil(confirmation.copiedID)
         XCTAssertEqual(clipboard.values, ["Первый результат", "Второй результат"])
 
         clipboard.succeeds = true
-        confirmation.copy(second)
-        XCTAssertEqual(confirmation.copiedEntryID, second.id)
+        confirmation.copy(second.result, id: second.id)
+        XCTAssertEqual(confirmation.copiedID, second.id)
         XCTAssertEqual(clipboard.values.count, 3)
     }
 
     func testHistoryListSwitchingEntryKeepsLatestConfirmationUntilItsOwnExpiration() async {
         let clipboard = RecordingClipboard()
         let clock = ManualNetworkClock()
-        let confirmation = HistoryCopyConfirmation(clipboard: clipboard, clock: clock)
+        let confirmation = CopyConfirmation(clipboard: clipboard, clock: clock)
         let first = HistoryEntry(source: "Первый исходник", result: "Первый результат")
         let second = HistoryEntry(source: "Второй исходник", result: "Второй результат")
 
-        confirmation.copy(first)
-        XCTAssertEqual(confirmation.copiedEntryID, first.id)
+        confirmation.copy(first.result, id: first.id)
+        XCTAssertEqual(confirmation.copiedID, first.id)
         clock.advance(by: .milliseconds(500))
-        confirmation.copy(second)
-        XCTAssertEqual(confirmation.copiedEntryID, second.id)
+        confirmation.copy(second.result, id: second.id)
+        XCTAssertEqual(confirmation.copiedID, second.id)
 
         clock.advance(by: .milliseconds(1000))
         await Task.yield()
-        XCTAssertEqual(confirmation.copiedEntryID, second.id)
+        XCTAssertEqual(confirmation.copiedID, second.id)
         clock.advance(by: .milliseconds(500))
-        await waitUntilConfirmation { confirmation.copiedEntryID == nil }
+        await waitUntilConfirmation { confirmation.copiedID == nil }
     }
 
     // MARK: - History detail surface
@@ -111,24 +111,24 @@ final class HistoryClipboardTests: XCTestCase {
     func testHistoryDetailCopyConfirmationExpiresAndIgnoresOlderTimer() async {
         let clipboard = RecordingClipboard()
         let clock = ManualNetworkClock()
-        let confirmation = HistoryCopyConfirmation(clipboard: clipboard, clock: clock)
+        let confirmation = CopyConfirmation(clipboard: clipboard, clock: clock)
         let entry = HistoryEntry(source: "Исходник", result: "Готовый результат")
 
-        confirmation.copy(entry)
+        confirmation.copy(entry.result, id: entry.id)
         clock.advance(by: .milliseconds(1499))
         await Task.yield()
-        XCTAssertEqual(confirmation.copiedEntryID, entry.id)
+        XCTAssertEqual(confirmation.copiedID, entry.id)
         clock.advance(by: .milliseconds(1))
-        await waitUntilConfirmation { confirmation.copiedEntryID == nil }
+        await waitUntilConfirmation { confirmation.copiedID == nil }
 
-        confirmation.copy(entry)
+        confirmation.copy(entry.result, id: entry.id)
         clock.advance(by: .milliseconds(500))
-        confirmation.copy(entry)
+        confirmation.copy(entry.result, id: entry.id)
         clock.advance(by: .milliseconds(1000))
         await Task.yield()
-        XCTAssertEqual(confirmation.copiedEntryID, entry.id)
+        XCTAssertEqual(confirmation.copiedID, entry.id)
         clock.advance(by: .milliseconds(500))
-        await waitUntilConfirmation { confirmation.copiedEntryID == nil }
+        await waitUntilConfirmation { confirmation.copiedID == nil }
     }
 
     private func makeEditor(

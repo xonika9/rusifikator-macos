@@ -96,11 +96,8 @@ final class HistoryStore: HistoryRecording {
     @ObservationIgnored
     private var nextOperationID = 0
 
-    convenience init(
-        fileURL: URL? = nil,
-        fileManager: FileManager = .default
-    ) {
-        let resolvedFileURL = fileURL ?? Self.defaultFileURL(fileManager: fileManager)
+    convenience init(fileURL: URL? = nil) {
+        let resolvedFileURL = fileURL ?? Self.defaultFileURL()
         self.init(
             persistence: HistoryPersistence(fileURL: resolvedFileURL)
         )
@@ -117,18 +114,26 @@ final class HistoryStore: HistoryRecording {
             guard let self else {
                 return
             }
-            let result = await persistence.load(
-                maximumEntryCount: Self.maximumEntryCount
-            )
-            switch result {
-            case let .loaded(loaded):
-                finishInitialLoad(loaded)
-            case .missing, .corrupted:
-                finishInitialLoad([])
-            case .failed:
+            guard let loaded = await loadEntries() else {
                 isLoading = false
                 markPersistenceFailure(.load)
+                return
             }
+            finishInitialLoad(loaded)
+        }
+    }
+
+    private func loadEntries() async -> [HistoryEntry]? {
+        let result = await persistence.load(
+            maximumEntryCount: Self.maximumEntryCount
+        )
+        switch result {
+        case let .loaded(loaded):
+            return loaded
+        case .missing, .corrupted:
+            return []
+        case .failed:
+            return nil
         }
     }
 
@@ -390,16 +395,7 @@ final class HistoryStore: HistoryRecording {
     }
 
     private func performInitialLoadRetry() async -> PersistenceOutcome {
-        let result = await persistence.load(
-            maximumEntryCount: Self.maximumEntryCount
-        )
-        let loaded: [HistoryEntry]
-        switch result {
-        case let .loaded(entries):
-            loaded = entries
-        case .missing, .corrupted:
-            loaded = []
-        case .failed:
+        guard let loaded = await loadEntries() else {
             markPersistenceFailure(.load)
             return .failure
         }
@@ -508,8 +504,8 @@ final class HistoryStore: HistoryRecording {
         return merged
     }
 
-    private static func defaultFileURL(fileManager: FileManager) -> URL {
-        AppStorageDirectory.url(fileManager: fileManager)
+    private static func defaultFileURL() -> URL {
+        AppStorageDirectory.url()
             .appendingPathComponent("history.json")
     }
 }
