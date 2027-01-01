@@ -338,6 +338,124 @@ final class AppLaunchTests: XCTestCase {
         XCTAssertNil(delegate.coordinator.settingsPresentation)
     }
 
+    func testReopenAndSecondaryActivationDiscardSettingsDraftsAndCancelConnectionCheck() async throws {
+        enum Entrance: String, CaseIterable {
+            case reopen
+            case secondaryActivation
+        }
+
+        for entrance in Entrance.allCases {
+            let credentials = StoredLaunchCredentials()
+            let checker = BlockingConnectionChecker()
+            let delegate = makeDelegate(credentials: credentials, connectionChecker: checker)
+            delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+            let popover = try popover(of: delegate)
+            defer {
+                popover.performClose(nil)
+                delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+            }
+
+            delegate.openSettings()
+            delegate.settings.settingsDidAppear()
+            await delegate.settings.waitForInitialLoad()
+            let controller = try XCTUnwrap(popover.contentViewController)
+            XCTAssertEqual(delegate.coordinator.page, .settings, entrance.rawValue)
+            XCTAssertNotNil(delegate.coordinator.settingsPresentation, entrance.rawValue)
+
+            delegate.settings.draftProviderURL = "https://saved.example/v1"
+            delegate.settings.draftModel = "saved/model"
+            delegate.settings.draftAPIKey = "saved-secret"
+            delegate.settings.draftPartialPreviewEnabled = true
+            let saved = await delegate.settings.save()
+            XCTAssertTrue(saved, entrance.rawValue)
+
+            delegate.settings.draftProviderURL = "https://draft.example/v1"
+            delegate.settings.draftModel = "draft/model"
+            delegate.settings.draftAPIKey = "draft-secret"
+            delegate.settings.draftPartialPreviewEnabled = false
+            delegate.settings.showsAPIKey = true
+
+            delegate.settings.checkConnection()
+            XCTAssertEqual(delegate.settings.connectionState, .checking, entrance.rawValue)
+            await checker.waitForStart()
+            XCTAssertNotNil(delegate.coordinator.settingsPresentation, entrance.rawValue)
+
+            switch entrance {
+            case .reopen:
+                XCTAssertTrue(delegate.applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: false))
+            case .secondaryActivation:
+                SingleInstanceGate.shared.onActivationRequest?()
+            }
+
+            await checker.waitForCancel()
+            await delegate.settings.waitForInitialLoad()
+
+            XCTAssertTrue(popover.contentViewController === controller, entrance.rawValue)
+            XCTAssertEqual(delegate.coordinator.page, .editor, entrance.rawValue)
+            XCTAssertNil(delegate.coordinator.settingsPresentation, entrance.rawValue)
+            XCTAssertFalse(delegate.settings.showsAPIKey, entrance.rawValue)
+            XCTAssertEqual(delegate.settings.connectionState, .idle, entrance.rawValue)
+            XCTAssertEqual(delegate.settings.saveState, .idle, entrance.rawValue)
+            XCTAssertEqual(checker.cancelCount, 1, entrance.rawValue)
+            XCTAssertEqual(delegate.settings.draftProviderURL, "https://saved.example/v1", entrance.rawValue)
+            XCTAssertEqual(delegate.settings.draftModel, "saved/model", entrance.rawValue)
+            XCTAssertTrue(delegate.settings.draftPartialPreviewEnabled, entrance.rawValue)
+            XCTAssertEqual(delegate.settings.draftAPIKey, "saved-secret", entrance.rawValue)
+
+            delegate.openSettings()
+            delegate.settings.settingsDidAppear()
+            await delegate.settings.waitForInitialLoad()
+            XCTAssertEqual(delegate.settings.draftProviderURL, "https://saved.example/v1", entrance.rawValue)
+            XCTAssertEqual(delegate.settings.draftModel, "saved/model", entrance.rawValue)
+            XCTAssertTrue(delegate.settings.draftPartialPreviewEnabled, entrance.rawValue)
+            XCTAssertEqual(delegate.settings.draftAPIKey, "saved-secret", entrance.rawValue)
+            XCTAssertEqual(delegate.settings.connectionState, .idle, entrance.rawValue)
+            XCTAssertFalse(delegate.settings.showsAPIKey, entrance.rawValue)
+        }
+    }
+
+    func testReopenDuringInFlightSaveDiscardsLateDraftAfterSaveCompletes() async throws {
+        let credentials = BlockingSaveCredentials()
+        let delegate = makeDelegate(credentials: credentials)
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        let popover = try popover(of: delegate)
+        defer {
+            popover.performClose(nil)
+            delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        }
+
+        delegate.openSettings()
+        delegate.settings.settingsDidAppear()
+        await delegate.settings.waitForInitialLoad()
+        delegate.settings.draftProviderURL = "https://saved.example/v1"
+        delegate.settings.draftModel = "saved/model"
+        delegate.settings.draftAPIKey = "saved-secret"
+        delegate.settings.showsAPIKey = true
+
+        let saveTask = Task { await delegate.settings.save() }
+        await credentials.waitForSaveStart()
+        XCTAssertTrue(delegate.settings.isSaving)
+
+        delegate.settings.draftModel = "late/edit"
+        delegate.settings.showsAPIKey = true
+        XCTAssertTrue(delegate.applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: false))
+        XCTAssertEqual(delegate.coordinator.page, .editor)
+        XCTAssertNil(delegate.coordinator.settingsPresentation)
+        XCTAssertFalse(delegate.settings.showsAPIKey)
+        XCTAssertTrue(delegate.settings.isSaving)
+
+        credentials.finishSave()
+        let saved = await saveTask.value
+        await delegate.settings.waitForInitialLoad()
+
+        XCTAssertFalse(saved)
+        XCTAssertFalse(delegate.settings.isSaving)
+        XCTAssertEqual(delegate.settings.draftProviderURL, "https://saved.example/v1")
+        XCTAssertEqual(delegate.settings.draftModel, "saved/model")
+        XCTAssertEqual(delegate.settings.draftAPIKey, "saved-secret")
+        XCTAssertEqual(delegate.settings.saveState, .idle)
+    }
+
     func testUpdaterReportsForwardToViewModelAndStopAfterTermination() {
         let scheduler = LaunchScheduler()
         var deliverReport: ((UpdateReport) -> Void)?
@@ -534,6 +652,7 @@ final class AppLaunchTests: XCTestCase {
     private func makeDelegate(
         credentials suppliedCredentials: any CredentialStore & Sendable = LaunchCredentials(),
         makeUpdater: @escaping (@escaping (UpdateReport) -> Void) -> any UpdateStarting = { _ in LaunchUpdater() },
+        connectionChecker: (any ConnectionChecking)? = nil,
         scheduler: LaunchScheduler? = nil,
         editorNow: @escaping @Sendable () -> Date = { Date() },
         shouldReduceMotion: @escaping () -> Bool = { false },
@@ -556,6 +675,7 @@ final class AppLaunchTests: XCTestCase {
                 settingsStore: settingsStore,
                 loginItem: loginItem,
                 makeUpdater: makeUpdater,
+                connectionChecker: connectionChecker,
                 scheduleUpdater: scheduler.schedule,
                 editorNow: editorNow,
                 shouldReduceMotion: shouldReduceMotion,
@@ -569,6 +689,7 @@ final class AppLaunchTests: XCTestCase {
             settingsStore: settingsStore,
             loginItem: loginItem,
             makeUpdater: makeUpdater,
+            connectionChecker: connectionChecker,
             editorNow: editorNow,
             shouldReduceMotion: shouldReduceMotion,
             workspaceNotificationCenter: workspaceNotificationCenter,
@@ -588,6 +709,98 @@ private final class LaunchCredentials: CredentialStore, @unchecked Sendable {
     func deleteAPIKey() throws {}
 }
 
+private final class StoredLaunchCredentials: CredentialStore, @unchecked Sendable {
+    private let stored = Mutex<[String: String]>([:])
+    func apiKey(for providerURL: URL) throws -> String? {
+        guard let origin = try? ProviderOrigin(url: providerURL) else { return nil }
+        return stored.withLock { $0[origin.canonicalString] }
+    }
+    func saveAPIKey(_ apiKey: String, for providerURL: URL) throws {
+        guard let origin = try? ProviderOrigin(url: providerURL) else { return }
+        stored.withLock { $0[origin.canonicalString] = apiKey }
+    }
+    func deleteAPIKey() throws {
+        stored.withLock { $0.removeAll() }
+    }
+}
+
+private final class BlockingConnectionChecker: ConnectionChecking, @unchecked Sendable {
+    private struct State {
+        var startCount = 0
+        var cancelledIDs: Set<UUID> = []
+        var startWaiters: [CheckedContinuation<Void, Never>] = []
+        var cancelWaiters: [CheckedContinuation<Void, Never>] = []
+        var checkContinuations: [UUID: CheckedContinuation<Void, any Error>] = [:]
+    }
+
+    private let state = Mutex(State())
+
+    var cancelCount: Int { state.withLock { $0.cancelledIDs.count } }
+
+    func checkConnection(baseURL: URL, model: String, apiKey: String) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                enum Action {
+                    case suspend([CheckedContinuation<Void, Never>])
+                    case cancel([CheckedContinuation<Void, Never>], CheckedContinuation<Void, any Error>)
+                }
+                let action = state.withLock { state -> Action in
+                    state.startCount += 1
+                    let startWaiters = state.startWaiters
+                    state.startWaiters.removeAll()
+                    if Task.isCancelled || state.cancelledIDs.contains(id) {
+                        state.cancelledIDs.insert(id)
+                        let cancelWaiters = state.cancelWaiters
+                        state.cancelWaiters.removeAll()
+                        return .cancel(startWaiters + cancelWaiters, continuation)
+                    }
+                    state.checkContinuations[id] = continuation
+                    return .suspend(startWaiters)
+                }
+                switch action {
+                case let .suspend(waiters):
+                    waiters.forEach { $0.resume() }
+                case let .cancel(waiters, cont):
+                    waiters.forEach { $0.resume() }
+                    cont.resume(throwing: CancellationError())
+                }
+            }
+        } onCancel: {
+            let (cont, waiters) = state.withLock { state -> (CheckedContinuation<Void, any Error>?, [CheckedContinuation<Void, Never>]) in
+                state.cancelledIDs.insert(id)
+                let cancelWaiters = state.cancelWaiters
+                state.cancelWaiters.removeAll()
+                return (state.checkContinuations.removeValue(forKey: id), cancelWaiters)
+            }
+            cont?.resume(throwing: CancellationError())
+            waiters.forEach { $0.resume() }
+        }
+    }
+
+    func waitForStart() async {
+        await withCheckedContinuation { continuation in
+            let shouldResume = state.withLock { state -> Bool in
+                if state.startCount > 0 { return true }
+                state.startWaiters.append(continuation)
+                return false
+            }
+            if shouldResume { continuation.resume() }
+        }
+    }
+
+    func waitForCancel() async {
+        await withCheckedContinuation { continuation in
+            let shouldResume = state.withLock { state -> Bool in
+                if !state.cancelledIDs.isEmpty { return true }
+                state.cancelWaiters.append(continuation)
+                return false
+            }
+            if shouldResume { continuation.resume() }
+        }
+    }
+}
+
 private final class BlockingSaveCredentials: CredentialStore, @unchecked Sendable {
     private let started = DispatchSemaphore(value: 0)
     private let release = DispatchSemaphore(value: 0)
@@ -595,7 +808,7 @@ private final class BlockingSaveCredentials: CredentialStore, @unchecked Sendabl
 
     var savedKey: String? { stored.withLock { $0 } }
 
-    func apiKey(for providerURL: URL) throws -> String? { nil }
+    func apiKey(for providerURL: URL) throws -> String? { savedKey }
 
     func saveAPIKey(_ apiKey: String, for providerURL: URL) throws {
         started.signal()

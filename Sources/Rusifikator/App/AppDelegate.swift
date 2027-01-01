@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         settingsStore: SettingsStore,
         loginItem: LoginItemController,
         makeUpdater: @escaping (@escaping (UpdateReport) -> Void) -> any UpdateStarting,
+        connectionChecker: (any ConnectionChecking)? = nil,
         scheduleUpdater: @escaping (@escaping @MainActor () -> Void) -> Task<Void, Never> = { operation in
             Task { @MainActor in operation() }
         },
@@ -67,7 +68,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             history: history,
             now: editorNow
         )
-        settings = SettingsViewModel(store: settingsStore, credentials: credentials, connectionChecker: client, loginItem: loginItem)
+        settings = SettingsViewModel(
+            store: settingsStore,
+            credentials: credentials,
+            connectionChecker: connectionChecker ?? client,
+            loginItem: loginItem
+        )
         updates = UpdateViewModel()
         coordinator = PopoverCoordinator()
         super.init()
@@ -125,8 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         hasVisibleWindows flag: Bool
     ) -> Bool {
         guard !isTerminating else { return false }
-        coordinator.page = .editor
-        showPopover()
+        showEditor()
         return true
     }
 
@@ -143,6 +148,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func activateFromAnotherInstance() {
         guard !isTerminating else { return }
         NSApplication.shared.activate()
+        showEditor()
+    }
+
+    private func showEditor() {
+        if coordinator.page == .settings, coordinator.settingsPresentation != nil {
+            settings.discardDraftChanges()
+        }
         coordinator.page = .editor
         showPopover()
     }
