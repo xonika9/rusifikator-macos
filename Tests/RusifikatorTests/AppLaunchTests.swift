@@ -6,6 +6,17 @@ import SwiftUI
 
 @MainActor
 final class AppLaunchTests: XCTestCase {
+    nonisolated(unsafe) private var temporaryDefaults: [(defaults: UserDefaults, suiteName: String)] = []
+
+    override func tearDown() {
+        let entries = temporaryDefaults
+        temporaryDefaults.removeAll()
+        for (defaults, suiteName) in entries {
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+        super.tearDown()
+    }
+
     func testLaunchAndEditorOpenReadCredentialZeroTimes() async throws {
         let credentials = LaunchCredentials()
         let delegate = makeDelegate(credentials: credentials)
@@ -666,7 +677,9 @@ final class AppLaunchTests: XCTestCase {
     ) -> AppDelegate {
         _ = NSApplication.shared
         let credentials = AsyncCredentialStore(makeStore: { suppliedCredentials })
-        let defaults = UserDefaults(suiteName: "rusifikator-launch-\(UUID().uuidString)")!
+        let defaultsSuiteName = "rusifikator-launch-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: defaultsSuiteName)!
+        temporaryDefaults.append((defaults, defaultsSuiteName))
         let history = suppliedHistory ?? HistoryStore(persistence: EmptyHistoryPersistence())
         let settingsStore = SettingsStore(defaults: defaults)
         let loginItem = LoginItemController(service: UnavailableLoginItemService())
