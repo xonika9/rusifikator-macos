@@ -52,17 +52,29 @@ struct AlignedTextView: NSViewRepresentable {
         container.textView.onBecomeFirstResponder = { [weak coordinator] in
             coordinator?.handleBecomeFirstResponder()
         }
+        container.onWindowChange = { [weak coordinator] in
+            coordinator?.updateUndoObservation()
+        }
         coordinator.placeholderLabel = container.placeholderLabel
         coordinator.container = container
         configureStaticProperties(container)
         updateDynamicProperties(container)
+        coordinator.updateUndoObservation()
         return container
+    }
+
+    static func dismantleNSView(_ container: AlignedTextContainer, coordinator: Coordinator) {
+        container.onWindowChange = nil
+        container.textView.onBecomeFirstResponder = nil
+        container.textView.delegate = nil
+        coordinator.stopObservingUndo()
     }
 
     func updateNSView(_ container: AlignedTextContainer, context: Context) {
         context.coordinator.text = $text
         context.coordinator.isFocused = $isFocused
         updateDynamicProperties(container)
+        context.coordinator.updateUndoObservation()
 
         let previousText = container.textView.string
         let incomingText = text as NSString
@@ -164,23 +176,91 @@ struct AlignedTextView: NSViewRepresentable {
         var isFocused: Binding<Bool>
         weak var placeholderLabel: NSTextField?
         weak var container: AlignedTextContainer?
+        private weak var observedUndoManager: UndoManager?
 
         init(text: Binding<String>, isFocused: Binding<Bool>) {
             self.text = text
             self.isFocused = isFocused
         }
 
+        deinit {
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: .NSUndoManagerDidUndoChange, object: nil)
+            center.removeObserver(self, name: .NSUndoManagerDidRedoChange, object: nil)
+        }
+
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else {
                 return
             }
-            text.wrappedValue = textView.string
-            placeholderLabel?.isHidden = !textView.string.isEmpty
+            syncText(from: textView)
+        }
+
+        func updateUndoObservation() {
+            let targetUndoManager: UndoManager? = if let textView = container?.textView, textView.isEditable {
+                textView.undoManager
+            } else {
+                nil
+            }
+            guard targetUndoManager !== observedUndoManager else {
+                return
+            }
+            stopObservingUndo()
+            guard let targetUndoManager else {
+                return
+            }
+            observedUndoManager = targetUndoManager
+            let center = NotificationCenter.default
+            // В TextKit 2 на macOS 26 отмена и повтор могут менять строку
+            // NSTextView без вызова textDidChange(_:), поэтому слушаем
+            // уведомления UndoManager отдельно.
+            center.addObserver(
+                self,
+                selector: #selector(handleUndoOrRedo(_:)),
+                name: .NSUndoManagerDidUndoChange,
+                object: targetUndoManager
+            )
+            center.addObserver(
+                self,
+                selector: #selector(handleUndoOrRedo(_:)),
+                name: .NSUndoManagerDidRedoChange,
+                object: targetUndoManager
+            )
+        }
+
+        func stopObservingUndo() {
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: .NSUndoManagerDidUndoChange, object: nil)
+            center.removeObserver(self, name: .NSUndoManagerDidRedoChange, object: nil)
+            observedUndoManager = nil
+        }
+
+        @objc private func handleUndoOrRedo(_ notification: Notification) {
+            guard let container,
+                  container.textView.isEditable,
+                  let observedUndoManager,
+                  notification.object as? UndoManager === observedUndoManager else {
+                return
+            }
+            let textView = container.textView
+            guard !(textView.string as NSString).isEqual(to: text.wrappedValue) else {
+                return
+            }
+            syncText(from: textView)
+        }
+
+        private func syncText(from textView: NSTextView) {
+            let currentText = textView.string
+            text.wrappedValue = currentText
+            if let placeholderLabel {
+                placeholderLabel.isHidden = !currentText.isEmpty || placeholderLabel.stringValue.isEmpty
+            }
 
             container?.layOutWholeText()
         }
 
         func handleBecomeFirstResponder() {
+            updateUndoObservation()
             guard !isFocused.wrappedValue else {
                 return
             }
@@ -209,6 +289,7 @@ final class AlignedTextContainer: NSView {
     let textView = AccessoryAwareTextView()
     let placeholderLabel = PassthroughLabel(labelWithString: "")
     private let accessoryCursorView = AccessoryCursorView()
+    var onWindowChange: (() -> Void)?
 
     var trailingAccessoryButton: TextAccessoryButton? {
         didSet {
@@ -298,6 +379,7 @@ final class AlignedTextContainer: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.invalidateCursorRects(for: accessoryCursorView)
+        onWindowChange?()
     }
 
     private var laidOutWidth: CGFloat = -1

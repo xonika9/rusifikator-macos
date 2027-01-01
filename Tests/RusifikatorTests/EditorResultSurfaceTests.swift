@@ -443,6 +443,202 @@ final class EditorResultSurfaceTests: XCTestCase {
         await history.flushPendingPersistence()
     }
 
+    func testEditableUndoAndRedoSynchronizeModelPlaceholderAndKeepUndoStack() async throws {
+        let api = ResultSurfaceAPI()
+        let credentials = ResultSurfaceCredentials()
+        let surface = try await makeEditorSurface(api: api, credentials: credentials)
+        defer {
+            surface.tearDown()
+            Task { await api.finish("") }
+        }
+        let editor = surface.editor
+        let host = surface.host
+        let window = surface.window
+        host.layoutSubtreeIfNeeded()
+
+        let container = try XCTUnwrap(textContainers(in: host).first)
+        let textView = container.textView
+        let placeholder = container.placeholderLabel
+
+        XCTAssertTrue(textView.isEditable)
+        XCTAssertTrue(window.makeFirstResponder(textView))
+        let undoManager = try XCTUnwrap(textView.undoManager)
+
+        XCTAssertEqual(editor.source, "")
+        XCTAssertEqual(editor.state, .empty)
+        XCTAssertFalse(placeholder.isHidden)
+
+        // First edit group: "" -> "Привет"
+        textView.insertText("Привет", replacementRange: NSRange(location: 0, length: 0))
+        try await waitUntil(in: host) {
+            undoManager.groupingLevel == 0 && container.trailingAccessoryButton?.isEnabled == true
+        }
+
+        XCTAssertEqual(textView.string, "Привет")
+        XCTAssertEqual(editor.source, "Привет")
+        XCTAssertEqual(editor.state, .ready)
+        XCTAssertTrue(placeholder.isHidden)
+        XCTAssertTrue(undoManager.canUndo)
+
+        // Second edit group: "Привет" -> "Привет, мир"
+        textView.breakUndoCoalescing()
+        textView.insertText(
+            ", мир",
+            replacementRange: NSRange(location: (textView.string as NSString).length, length: 0)
+        )
+        try await waitUntil(in: host) { undoManager.groupingLevel == 0 }
+        host.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(textView.string, "Привет, мир")
+        XCTAssertEqual(editor.source, "Привет, мир")
+        XCTAssertEqual(editor.state, .ready)
+        XCTAssertTrue(placeholder.isHidden)
+        XCTAssertTrue(undoManager.canUndo)
+
+        // Undo 1: "Привет, мир" -> "Привет"
+        undoManager.undo()
+        try await waitUntil(in: host) { undoManager.groupingLevel == 0 }
+        host.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(textView.string, "Привет")
+        XCTAssertEqual(editor.source, "Привет")
+        XCTAssertEqual(editor.state, .ready)
+        XCTAssertTrue(placeholder.isHidden)
+        XCTAssertTrue(undoManager.canUndo, "Synced SwiftUI update must not clear undo stack")
+        XCTAssertTrue(undoManager.canRedo, "Synced SwiftUI update must not clear redo stack")
+
+        // Undo 2: "Привет" -> ""
+        undoManager.undo()
+        try await waitUntil(in: host) {
+            undoManager.groupingLevel == 0 && container.trailingAccessoryButton?.isEnabled == false
+        }
+
+        XCTAssertEqual(textView.string, "")
+        XCTAssertEqual(editor.source, "")
+        XCTAssertEqual(editor.state, .empty)
+        XCTAssertFalse(placeholder.isHidden, "Placeholder must reappear when undo empties the editor")
+        XCTAssertFalse(undoManager.canUndo)
+        XCTAssertTrue(undoManager.canRedo, "Synced SwiftUI update must keep redo stack after undoing to empty")
+
+        // Redo 1: "" -> "Привет"
+        undoManager.redo()
+        try await waitUntil(in: host) {
+            undoManager.groupingLevel == 0 && container.trailingAccessoryButton?.isEnabled == true
+        }
+
+        XCTAssertEqual(textView.string, "Привет")
+        XCTAssertEqual(editor.source, "Привет")
+        XCTAssertEqual(editor.state, .ready)
+        XCTAssertTrue(placeholder.isHidden, "Placeholder must hide again on redo")
+        XCTAssertTrue(undoManager.canUndo)
+        XCTAssertTrue(undoManager.canRedo)
+
+        // Redo 2: "Привет" -> "Привет, мир"
+        undoManager.redo()
+        try await waitUntil(in: host) { undoManager.groupingLevel == 0 }
+        host.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(textView.string, "Привет, мир")
+        XCTAssertEqual(editor.source, "Привет, мир")
+        XCTAssertEqual(editor.state, .ready)
+        XCTAssertTrue(placeholder.isHidden)
+        XCTAssertTrue(undoManager.canUndo)
+        XCTAssertFalse(undoManager.canRedo)
+
+        // Undo once and submit: API must receive the reverted text, not the undone text.
+        undoManager.undo()
+        try await waitUntil(in: host) { undoManager.groupingLevel == 0 }
+        editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture")
+        await waitForRequest(api)
+        let submittedSource = await api.lastSource
+        XCTAssertEqual(submittedSource, "Привет")
+
+        // Toggling editability off and back on (loading -> cancelled) must preserve
+        // both undo observation and regular textDidChange synchronization.
+        try await waitUntil(in: host) { !textView.isEditable }
+        editor.cancel()
+        try await waitUntil(in: host) { editor.state == .cancelled && textView.isEditable }
+
+        undoManager.undo()
+        try await waitUntil(in: host) {
+            undoManager.groupingLevel == 0 && container.trailingAccessoryButton?.isEnabled == false
+        }
+        XCTAssertEqual(textView.string, "")
+        XCTAssertEqual(editor.source, "")
+        XCTAssertEqual(editor.state, .empty)
+        XCTAssertFalse(placeholder.isHidden)
+
+        textView.insertText("Новый текст", replacementRange: NSRange(location: 0, length: 0))
+        try await waitUntil(in: host) { undoManager.groupingLevel == 0 }
+        XCTAssertEqual(editor.source, "Новый текст")
+        XCTAssertEqual(editor.state, .ready)
+        XCTAssertTrue(placeholder.isHidden)
+    }
+
+    func testEditableUndoUpdatesDocumentLayoutAndDismantleStopsObserving() async throws {
+        _ = NSApplication.shared
+        let model = EditableProbeModel(text: "", isMounted: true)
+        let host = NSHostingView(rootView: EditableProbeView(model: model))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 200),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        defer {
+            window.contentView = nil
+        }
+        host.layoutSubtreeIfNeeded()
+
+        let container = try XCTUnwrap(textContainers(in: host).first)
+        let textView = container.textView
+        let placeholder = container.placeholderLabel
+        XCTAssertTrue(window.makeFirstResponder(textView))
+        let undoManager = try XCTUnwrap(textView.undoManager)
+        let emptyHeight = textView.frame.height
+
+        let tallText = (1...40).map { "Строка \($0) для проверки раскладки после отмены." }.joined(separator: "\n")
+        textView.insertText(tallText, replacementRange: NSRange(location: 0, length: 0))
+        try await waitUntil(in: host) { undoManager.groupingLevel == 0 }
+        host.layoutSubtreeIfNeeded()
+
+        let tallHeight = textView.frame.height
+        XCTAssertEqual(model.text, tallText)
+        XCTAssertTrue(placeholder.isHidden)
+        XCTAssertGreaterThan(tallHeight, emptyHeight + 100)
+
+        undoManager.undo()
+        try await waitUntil(in: host) { undoManager.groupingLevel == 0 }
+        host.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(textView.string, "")
+        XCTAssertEqual(model.text, "")
+        XCTAssertFalse(placeholder.isHidden)
+        XCTAssertLessThan(textView.frame.height, tallHeight - 100, "Undo must re-lay out the document so scroller height shrinks")
+
+        undoManager.redo()
+        try await waitUntil(in: host) { undoManager.groupingLevel == 0 }
+        host.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(textView.string, tallText)
+        XCTAssertEqual(model.text, tallText)
+        XCTAssertTrue(placeholder.isHidden)
+        XCTAssertEqual(textView.frame.height, tallHeight, accuracy: 2.0, "Redo must restore full document height")
+
+        // Dismantle the view while the window and its UndoManager stay alive.
+        model.isMounted = false
+        try await waitUntil(in: host) { self.textContainers(in: host).isEmpty }
+
+        XCTAssertNil(textView.delegate)
+        XCTAssertNil(textView.onBecomeFirstResponder)
+        XCTAssertNil(container.onWindowChange)
+
+        undoManager.undo()
+        try await waitUntil(in: host) { undoManager.groupingLevel == 0 }
+        XCTAssertEqual(model.text, tallText, "Dismantled editor must stop observing window UndoManager notifications")
+    }
+
     func testQuoteStrippedFinalizationKeepsMidScrollAndClampsBottomScroll() async throws {
         try await assertQuoteStrippedFinalization(scrollToBottom: false)
         try await assertQuoteStrippedFinalization(scrollToBottom: true)
@@ -717,8 +913,10 @@ private struct EditorSurfaceFixture {
 private actor ResultSurfaceAPI: EditorAPIClient {
     private var continuation: CheckedContinuation<String, any Error>?
     private var deliver: (@Sendable (String) -> Void)?
+    private(set) var lastSource: String?
     var isWaiting: Bool { continuation != nil }
     func clean(_ request: EditorRequest, onPreview: @escaping @Sendable (String) -> Void) async throws -> String {
+        lastSource = request.source
         deliver = onPreview
         return try await withCheckedThrowingContinuation { continuation = $0 }
     }
@@ -798,5 +996,32 @@ private struct SurfaceProbeView: View {
             isEditable: false,
             isSelectable: model.isSelectable
         )
+    }
+}
+
+@MainActor
+private final class EditableProbeModel: ObservableObject {
+    @Published var text: String
+    @Published var isMounted: Bool
+
+    init(text: String, isMounted: Bool) {
+        self.text = text
+        self.isMounted = isMounted
+    }
+}
+
+private struct EditableProbeView: View {
+    @ObservedObject var model: EditableProbeModel
+
+    var body: some View {
+        if model.isMounted {
+            AlignedTextView(
+                text: $model.text,
+                placeholder: "Подсказка",
+                isEditable: true
+            )
+        } else {
+            Color.clear
+        }
     }
 }
