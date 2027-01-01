@@ -197,6 +197,9 @@ final class HistoryStore: HistoryRecording {
 
     private func performClearRequest() async -> PersistenceOutcome {
         await initialLoadTask?.value
+        guard initialLoadResolved else {
+            return .failure
+        }
         let clearedEntryIDs = Set(entries.map(\.id))
         while true {
             if let activeClearWrite {
@@ -209,9 +212,6 @@ final class HistoryStore: HistoryRecording {
             if let activeRetryOperation {
                 _ = await activeRetryOperation.task.value
                 continue
-            }
-            guard initialLoadResolved else {
-                return .failure
             }
 
             let operation = startClearOperation(clearedEntryIDs: clearedEntryIDs)
@@ -530,7 +530,7 @@ final class HistoryStore: HistoryRecording {
     }
 }
 
-private enum HistoryStoreError: LocalizedError {
+enum HistoryStoreError: LocalizedError, Equatable {
     case persistenceFailed
 
     var errorDescription: String? {

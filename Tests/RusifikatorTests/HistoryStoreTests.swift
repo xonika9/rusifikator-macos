@@ -1130,6 +1130,99 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(persistCount, 0)
     }
 
+    func testClearFailsWhileInitialLoadRetryIsInFlightWithoutOverwritingLoadedEntries() async {
+        let oldEntry1 = entry("Старый исходник 1", "Старый результат 1", at: 1)
+        let oldEntry2 = entry("Старый исходник 2", "Старый результат 2", at: 2)
+        let persistence = ControlledHistoryPersistence(entries: [oldEntry1, oldEntry2])
+        await persistence.failLoadCalls([1])
+        await persistence.blockLoadCalls([2])
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+
+        XCTAssertTrue(store.entries.isEmpty)
+        XCTAssertFalse(store.canClear)
+        XCTAssertTrue(store.canRetryPersistence)
+
+        store.retryPersistence()
+        await persistence.waitForLoadCallCount(2)
+        XCTAssertTrue(store.isRetryingPersistence)
+        XCTAssertFalse(store.canClear)
+
+        do {
+            try await store.clear()
+            XCTFail("Expected clear to fail while initial load retry is in flight")
+        } catch {
+            XCTAssertEqual(error as? HistoryStoreError, .persistenceFailed)
+        }
+
+        XCTAssertTrue(store.isRetryingPersistence)
+        let persistCallsBeforeRelease = await persistence.persistCallCount()
+        XCTAssertEqual(persistCallsBeforeRelease, 0)
+
+        await persistence.releaseLoadCall(2)
+        await store.flushPendingPersistence()
+
+        XCTAssertFalse(store.isRetryingPersistence)
+        XCTAssertNil(store.persistenceErrorMessage)
+        XCTAssertTrue(store.canClear)
+        XCTAssertEqual(store.entries, [oldEntry1, oldEntry2])
+        let persisted = await persistence.persistedEntries()
+        XCTAssertEqual(persisted, [oldEntry1, oldEntry2])
+        let finalPersistCalls = await persistence.persistCallCount()
+        XCTAssertEqual(finalPersistCalls, 0)
+    }
+
+    func testClearFailsWhileInitialLoadRetryIsInFlightWithPendingRecordedEntry() async {
+        let oldEntry1 = entry("Старый исходник 1", "Старый результат 1", at: 1)
+        let oldEntry2 = entry("Старый исходник 2", "Старый результат 2", at: 2)
+        let persistence = ControlledHistoryPersistence(entries: [oldEntry1, oldEntry2])
+        await persistence.failLoadCalls([1])
+        await persistence.blockLoadCalls([2])
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+
+        store.record(
+            source: "Новый исходник",
+            result: "Новый результат",
+            createdAt: Date(timeIntervalSince1970: 3)
+        )
+        XCTAssertFalse(store.canClear)
+
+        store.retryPersistence()
+        await persistence.waitForLoadCallCount(2)
+        XCTAssertTrue(store.isRetryingPersistence)
+
+        do {
+            try await store.clear()
+            XCTFail("Expected clear to fail while initial load retry is in flight")
+        } catch {
+            XCTAssertEqual(error as? HistoryStoreError, .persistenceFailed)
+        }
+
+        XCTAssertTrue(store.isRetryingPersistence)
+        XCTAssertEqual(store.entries.map(\.source), ["Новый исходник"])
+        let persistCallsBeforeRelease = await persistence.persistCallCount()
+        XCTAssertEqual(persistCallsBeforeRelease, 0)
+
+        await persistence.releaseLoadCall(2)
+        await store.flushPendingPersistence()
+
+        XCTAssertFalse(store.isRetryingPersistence)
+        XCTAssertNil(store.persistenceErrorMessage)
+        XCTAssertTrue(store.canClear)
+        XCTAssertEqual(
+            store.entries.map(\.source),
+            ["Новый исходник", "Старый исходник 1", "Старый исходник 2"]
+        )
+        let persistedSources = await persistence.persistedEntries().map(\.source)
+        XCTAssertEqual(
+            persistedSources,
+            ["Новый исходник", "Старый исходник 1", "Старый исходник 2"]
+        )
+        let finalPersistCalls = await persistence.persistCallCount()
+        XCTAssertEqual(finalPersistCalls, 1)
+    }
+
     func testClearWaitsForInFlightRetryBeforeClearing() async throws {
         let persistence = ControlledHistoryPersistence()
         await persistence.failPersistCalls([1])
@@ -1339,10 +1432,13 @@ private actor ControlledHistoryPersistence: HistoryPersisting {
     private var persistCalls = 0
     private var loadCalls = 0
     private var blockedCalls: Set<Int> = []
+    private var blockedLoadCalls: Set<Int> = []
     private var failingCalls: Set<Int> = []
     private var failingLoadCalls: Set<Int> = []
     private var continuations: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var loadContinuations: [Int: CheckedContinuation<Void, Never>] = [:]
     private var callCountWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+    private var loadCallCountWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
     private var snapshotsByCall: [Int: [HistoryEntry]] = [:]
 
     init(entries: [HistoryEntry] = []) {
@@ -1351,6 +1447,10 @@ private actor ControlledHistoryPersistence: HistoryPersisting {
 
     func blockPersistCalls(_ calls: Set<Int>) {
         blockedCalls = calls
+    }
+
+    func blockLoadCalls(_ calls: Set<Int>) {
+        blockedLoadCalls = calls
     }
 
     func failPersistCalls(_ calls: Set<Int>) {
@@ -1370,9 +1470,25 @@ private actor ControlledHistoryPersistence: HistoryPersisting {
         }
     }
 
-    func load(maximumEntryCount: Int) -> HistoryLoadResult {
+    func waitForLoadCallCount(_ expected: Int) async {
+        guard loadCalls < expected else {
+            return
+        }
+        await withCheckedContinuation { continuation in
+            loadCallCountWaiters[expected, default: []].append(continuation)
+        }
+    }
+
+    func load(maximumEntryCount: Int) async -> HistoryLoadResult {
         loadCalls += 1
-        if failingLoadCalls.remove(loadCalls) != nil {
+        let call = loadCalls
+        resumeLoadCallCountWaiters()
+        if blockedLoadCalls.contains(call) {
+            await withCheckedContinuation { continuation in
+                loadContinuations[call] = continuation
+            }
+        }
+        if failingLoadCalls.remove(call) != nil {
             return .failed
         }
         return .loaded(Array(entries.prefix(maximumEntryCount)))
@@ -1406,6 +1522,11 @@ private actor ControlledHistoryPersistence: HistoryPersisting {
         continuations.removeValue(forKey: call)?.resume()
     }
 
+    func releaseLoadCall(_ call: Int) {
+        blockedLoadCalls.remove(call)
+        loadContinuations.removeValue(forKey: call)?.resume()
+    }
+
     func persistedEntries() -> [HistoryEntry] {
         entries
     }
@@ -1422,6 +1543,15 @@ private actor ControlledHistoryPersistence: HistoryPersisting {
         let reachedCounts = callCountWaiters.keys.filter { $0 <= persistCalls }
         for count in reachedCounts {
             callCountWaiters.removeValue(forKey: count)?.forEach {
+                $0.resume()
+            }
+        }
+    }
+
+    private func resumeLoadCallCountWaiters() {
+        let reachedCounts = loadCallCountWaiters.keys.filter { $0 <= loadCalls }
+        for count in reachedCounts {
+            loadCallCountWaiters.removeValue(forKey: count)?.forEach {
                 $0.resume()
             }
         }
