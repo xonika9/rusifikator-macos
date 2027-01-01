@@ -154,7 +154,7 @@ class ReleaseScriptTests(ScriptFixtureTestCase):
         super().setUp()
         for name in (
             "release-checks.sh", "verify-release-artifacts.sh",
-            "package-app.sh", "build-release-artifacts.sh",
+            "package-app.sh", "build-release-artifacts.sh", "make-dmg.sh",
         ):
             shutil.copy2(REPOSITORY / "scripts" / name, self.scripts / name)
         write_executable(self.scripts / "test-release-scripts.py", "#!/usr/bin/env python3\n")
@@ -1408,6 +1408,186 @@ sys.exit(res.returncode)
         ).stdout.strip()
         self.assertEqual(archs, "arm64")
         self.assertEqual(stat.S_IMODE(packaged_sparkle.stat().st_mode), 0o751)
+
+    def prepare_make_dmg_fixture(self):
+        app = self.root / "dist/Rusifikator.app"
+        app.mkdir(parents=True, exist_ok=True)
+        (app / "marker.txt").write_text("fixture app\n")
+        tmp_dir = self.root / "tmp"
+        tmp_dir.mkdir(exist_ok=True)
+        fake_bin = self.root / "dmg-bin"
+        fake_bin.mkdir(exist_ok=True)
+        log_path = self.root / "hdiutil-calls.log"
+        ready_marker = self.root / "hdiutil-ready.marker"
+        release_dir = self.root / "dist/release"
+        dmg_path = release_dir / self.dmg_name
+
+        write_executable(
+            fake_bin / "hdiutil",
+            f'''#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+
+args = sys.argv[1:]
+mode = os.environ.get("FAKE_HDIUTIL_MODE", "ok")
+log_path = Path({str(log_path)!r})
+ready_marker = Path({str(ready_marker)!r})
+dmg_path = Path({str(dmg_path)!r})
+
+subcmd = args[0] if args else ""
+out_path = Path(args[-1]) if args else Path()
+existing = dmg_path.read_text() if dmg_path.exists() else None
+record = {{
+    "subcmd": subcmd,
+    "args": args,
+    "existing_dmg": existing,
+}}
+
+if subcmd == "create":
+    src = Path(args[args.index("-srcfolder") + 1])
+    app_marker = src / "Rusifikator.app/marker.txt"
+    apps_link = src / "Applications"
+    record["staging_has_app"] = app_marker.is_file() and app_marker.read_text() == "fixture app\\n"
+    record["staging_has_applications_link"] = (
+        apps_link.is_symlink() and os.readlink(apps_link) == "/Applications"
+    )
+    if mode in ("fail_create", "hang_create"):
+        out_path.write_text("partial dmg\\n")
+    else:
+        out_path.write_text("new dmg payload\\n")
+    record["temp_exists"] = out_path.is_file()
+    with log_path.open("a") as handle:
+        handle.write(json.dumps(record) + "\\n")
+    if mode == "fail_create":
+        print("simulated hdiutil create failure", file=sys.stderr)
+        sys.exit(1)
+    if mode == "hang_create":
+        ready_marker.write_text("ready\\n")
+        time.sleep(30)
+    sys.exit(0)
+
+if subcmd == "verify":
+    record["temp_exists"] = out_path.is_file()
+    with log_path.open("a") as handle:
+        handle.write(json.dumps(record) + "\\n")
+    if mode == "hang_verify":
+        ready_marker.write_text("ready\\n")
+        time.sleep(30)
+    if mode == "fail_verify":
+        print("simulated hdiutil verify failure", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0 if out_path.is_file() else 1)
+
+print(f"unexpected hdiutil args: {{args}}", file=sys.stderr)
+sys.exit(2)
+''',
+        )
+        return fake_bin, tmp_dir, log_path, ready_marker, release_dir, dmg_path
+
+    def test_make_dmg_builds_verifies_and_replaces_atomically_without_leftovers(self):
+        import json
+        fake_bin, tmp_dir, log_path, _, release_dir, dmg_path = self.prepare_make_dmg_fixture()
+        env = env_with_bin(fake_bin, TMPDIR=str(tmp_dir))
+
+        result = self.run_script("make-dmg.sh", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"Built {dmg_path.resolve()}", result.stdout)
+        self.assertEqual(dmg_path.read_text(), "new dmg payload\n")
+        self.assertEqual(sorted(p.name for p in release_dir.iterdir()), [self.dmg_name])
+        self.assertEqual(list(tmp_dir.iterdir()), [])
+
+        calls = [json.loads(line) for line in log_path.read_text().splitlines()]
+        self.assertEqual([c["subcmd"] for c in calls], ["create", "verify"])
+        create_call, verify_call = calls
+        self.assertTrue(create_call["staging_has_app"])
+        self.assertTrue(create_call["staging_has_applications_link"])
+        self.assertTrue(create_call["temp_exists"])
+        self.assertTrue(verify_call["temp_exists"])
+
+        create_args = create_call["args"]
+        self.assertEqual(create_args[create_args.index("-volname") + 1], "Русификатор 26.11.22.1")
+        self.assertEqual(create_args[create_args.index("-fs") + 1], "HFS+")
+        self.assertEqual(create_args[create_args.index("-format") + 1], "ULMO")
+        self.assertIn("-quiet", create_args)
+        staging = Path(create_args[create_args.index("-srcfolder") + 1])
+        self.assertEqual(staging.parent.resolve(), tmp_dir.resolve())
+
+        temp_dmg = Path(create_args[-1])
+        self.assertNotEqual(temp_dmg, dmg_path.resolve())
+        self.assertEqual(temp_dmg.name, self.dmg_name)
+        self.assertEqual(temp_dmg.parent.parent, release_dir.resolve())
+        self.assertEqual(verify_call["args"], ["verify", "-quiet", str(temp_dmg)])
+
+        # Replacing an existing DMG leaves the old file intact until verify succeeds.
+        log_path.unlink()
+        dmg_path.write_text("previous valid dmg\n")
+        result = self.run_script("make-dmg.sh", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = [json.loads(line) for line in log_path.read_text().splitlines()]
+        self.assertEqual([c["existing_dmg"] for c in calls], ["previous valid dmg\n", "previous valid dmg\n"])
+        self.assertEqual(dmg_path.read_text(), "new dmg payload\n")
+        self.assertEqual(sorted(p.name for p in release_dir.iterdir()), [self.dmg_name])
+        self.assertEqual(list(tmp_dir.iterdir()), [])
+
+    def test_make_dmg_preserves_existing_dmg_and_cleans_up_on_hdiutil_failure(self):
+        import json
+        fake_bin, tmp_dir, log_path, _, release_dir, dmg_path = self.prepare_make_dmg_fixture()
+        release_dir.mkdir(parents=True, exist_ok=True)
+        for mode, expected_subcmds in (
+            ("fail_create", ["create"]),
+            ("fail_verify", ["create", "verify"]),
+        ):
+            with self.subTest(mode=mode):
+                log_path.unlink(missing_ok=True)
+                dmg_path.write_text("previous valid dmg\n")
+                env = env_with_bin(fake_bin, TMPDIR=str(tmp_dir), FAKE_HDIUTIL_MODE=mode)
+                result = self.run_script("make-dmg.sh", env=env)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                calls = [json.loads(line) for line in log_path.read_text().splitlines()]
+                self.assertEqual([c["subcmd"] for c in calls], expected_subcmds)
+                self.assertTrue(all(c["temp_exists"] for c in calls))
+                self.assertTrue(all(c["args"][-1] != str(dmg_path.resolve()) for c in calls))
+                self.assertEqual(dmg_path.read_text(), "previous valid dmg\n")
+                self.assertEqual(sorted(p.name for p in release_dir.iterdir()), [self.dmg_name])
+                self.assertEqual(list(tmp_dir.iterdir()), [])
+
+    def test_make_dmg_cleans_up_and_preserves_dmg_on_signal(self):
+        fake_bin, tmp_dir, log_path, ready_marker, release_dir, dmg_path = self.prepare_make_dmg_fixture()
+        release_dir.mkdir(parents=True, exist_ok=True)
+        cases = (
+            (signal.SIGTERM, "hang_create"),
+            (signal.SIGINT, "hang_create"),
+            (signal.SIGHUP, "hang_create"),
+            (signal.SIGTERM, "hang_verify"),
+            (signal.SIGINT, "hang_verify"),
+        )
+        for sig, mode in cases:
+            with self.subTest(signal=sig.name, mode=mode):
+                log_path.unlink(missing_ok=True)
+                ready_marker.unlink(missing_ok=True)
+                dmg_path.write_text("previous valid dmg\n")
+                env = env_with_bin(fake_bin, TMPDIR=str(tmp_dir), FAKE_HDIUTIL_MODE=mode)
+                with subprocess.Popen(
+                    ["/bin/zsh", str(self.scripts / "make-dmg.sh")],
+                    cwd=self.root,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    start_new_session=True,
+                ) as proc:
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline and not ready_marker.exists():
+                        time.sleep(0.05)
+                    self.assertTrue(ready_marker.exists(), f"hdiutil did not start for {mode}")
+                    self.assertTrue(list(tmp_dir.glob("rusifikator-dmg.*")))
+                    self.assertTrue(list(release_dir.glob(".rusifikator-dmg.*")))
+                    os.killpg(proc.pid, sig)
+                    proc.wait(timeout=10)
+                    self.assertEqual(proc.returncode, 128 + sig)
+                self.assertEqual(dmg_path.read_text(), "previous valid dmg\n")
+                self.assertEqual(sorted(p.name for p in release_dir.iterdir()), [self.dmg_name])
+                self.assertEqual(list(tmp_dir.iterdir()), [])
 
     def test_build_release_artifacts_cleans_up_temp_files_on_failure(self):
         write_executable(
