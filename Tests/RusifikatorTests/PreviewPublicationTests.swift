@@ -60,9 +60,12 @@ final class PreviewPublicationTests: XCTestCase {
         await waitUntilPublication { values == ["first", "first latest", "first latest!"] && clock.sleepingCount == 1 }
     }
 
-    private func waitUntilPublication(_ condition: @MainActor () -> Bool) async {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while !condition() && ContinuousClock.now < deadline { await Task.yield() }
-        XCTAssertTrue(condition(), "Expected publication state before deadline")
+    private func waitUntilPublication(
+        _ condition: @MainActor () -> Bool,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        let reached = await waitUntil { condition() }
+        XCTAssertTrue(reached, "Expected publication state before deadline", file: file, line: line)
     }
 }

@@ -112,12 +112,16 @@ final class AppLaunchTests: XCTestCase {
 
     func testDefaultSchedulerStartsAfterLaunchWithoutWindow() async throws {
         var created = 0
+        let updaterCreated = expectation(description: "Default scheduler creates updater after launch")
         let service = LaunchUpdater()
-        let delegate = makeDelegate(makeUpdater: { _ in created += 1; return service })
+        let delegate = makeDelegate(makeUpdater: { _ in
+            created += 1
+            if created == 1 { updaterCreated.fulfill() }
+            return service
+        })
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         XCTAssertEqual(created, 0)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
-        while created == 0 && ContinuousClock.now < deadline { await Task.yield() }
+        await fulfillment(of: [updaterCreated], timeout: 1)
         XCTAssertEqual(created, 1)
         XCTAssertEqual(service.startCount, 1)
         XCTAssertTrue(delegate.updates.isAvailable)
@@ -137,10 +141,8 @@ final class AppLaunchTests: XCTestCase {
         let history = HistoryStore(persistence: persistence)
         await history.waitForInitialLoad()
         history.record(source: "synthetic", result: "synthetic")
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while !(await persistence.isWriting) && ContinuousClock.now < deadline { await Task.yield() }
-        let writing = await persistence.isWriting
-        XCTAssertTrue(writing)
+        let writing = await persistence.waitForWriteStart()
+        XCTAssertTrue(writing, "Expected history persistence write to start before deadline")
         let delegate = makeDelegate(makeUpdater: { _ in created += 1; return LaunchUpdater() },
                                     scheduler: scheduler, history: history,
                                     replyToTermination: { sender, allowed in
@@ -184,7 +186,7 @@ final class AppLaunchTests: XCTestCase {
         SingleInstanceGate.shared.onActivationRequest?()
         delegate.perform(NSSelectorFromString("statusItemClicked:"), with: nil)
         scheduler.run()
-        for _ in 0..<10 { await Task.yield() }
+        await allowLateResultsToArrive()
         XCTAssertEqual(replies, 1, "Duplicate termination must not send a second reply")
         XCTAssertEqual(created, 0)
         XCTAssertNil(popover.contentViewController)
@@ -858,10 +860,43 @@ private final class BlockingSaveCredentials: CredentialStore, @unchecked Sendabl
 
 private actor TerminationHistory: HistoryPersisting {
     private var continuation: CheckedContinuation<Void, Never>?
+    private var writeStartWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     var isWriting: Bool { continuation != nil }
     func load(maximumEntryCount: Int) async -> HistoryLoadResult { .loaded([]) }
     func persist(_ entries: [HistoryEntry], generation: Int) async throws {
-        await withCheckedContinuation { continuation = $0 }
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            let waiters = writeStartWaiters.values
+            writeStartWaiters.removeAll()
+            for waiter in waiters {
+                waiter.resume(returning: true)
+            }
+        }
+    }
+    func waitForWriteStart(timeout: Duration = .seconds(2)) async -> Bool {
+        if continuation != nil { return true }
+        let id = UUID()
+        let timeoutTask = Task {
+            try await Task.sleep(for: timeout)
+            self.finishWriteStartWaiter(id, result: false)
+        }
+        defer { timeoutTask.cancel() }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { waiter in
+                if Task.isCancelled {
+                    waiter.resume(returning: false)
+                } else if continuation != nil {
+                    waiter.resume(returning: true)
+                } else {
+                    writeStartWaiters[id] = waiter
+                }
+            }
+        } onCancel: {
+            Task { await self.finishWriteStartWaiter(id, result: false) }
+        }
+    }
+    private func finishWriteStartWaiter(_ id: UUID, result: Bool) {
+        writeStartWaiters.removeValue(forKey: id)?.resume(returning: result)
     }
     func complete() {
         continuation?.resume()

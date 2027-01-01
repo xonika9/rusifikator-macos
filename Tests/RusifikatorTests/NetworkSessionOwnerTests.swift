@@ -484,15 +484,9 @@ final class NetworkSessionOwnerTests: XCTestCase {
         ControlledNetworkProtocol.beginResponse(authorization: "Bearer synthetic")
         for fragment in 1...9 {
             ControlledNetworkProtocol.fragment(authorization: "Bearer synthetic", bytes: Data(repeating: 0x20, count: 65_536))
-            let limit = ContinuousClock.now.advanced(by: .seconds(2))
-            var received = false
-            while ContinuousClock.now < limit {
+            let received = await waitUntil {
                 let tasks = await lease.session.allTasks
-                if tasks.contains(where: { $0.countOfBytesReceived >= Int64(fragment * 65_536) }) {
-                    received = true
-                    break
-                }
-                await Task.yield()
+                return tasks.contains(where: { $0.countOfBytesReceived >= Int64(fragment * 65_536) })
             }
             XCTAssertTrue(received, "Actual task must receive fragment before clock advances")
             clock.advance(by: .seconds(10))
@@ -555,12 +549,9 @@ final class NetworkSessionOwnerTests: XCTestCase {
         await fulfillment(of: [started], timeout: 2)
         ControlledNetworkProtocol.beginResponse(authorization: "Bearer synthetic")
         ControlledNetworkProtocol.fragment(authorization: "Bearer synthetic", bytes: Data(repeating: 0x20, count: 65_536))
-        let limit = ContinuousClock.now.advanced(by: .seconds(2))
-        var received = false
-        while ContinuousClock.now < limit {
+        let received = await waitUntil {
             let tasks = await lease.session.allTasks
-            if tasks.contains(where: { $0.countOfBytesReceived > 0 }) { received = true; break }
-            await Task.yield()
+            return tasks.contains(where: { $0.countOfBytesReceived > 0 })
         }
         XCTAssertTrue(received, "Actual task must have received data before TLS failure")
         ControlledNetworkProtocol.onStart = { _ in
@@ -703,7 +694,7 @@ final class NetworkSessionOwnerTests: XCTestCase {
         await fulfillment(of: [sleeps], timeout: 2)
         XCTAssertEqual(ControlledNetworkProtocol.requests.count, 1)
         clock.advance(by: .milliseconds(499))
-        await Task.yield()
+        await allowLateResultsToArrive()
         XCTAssertEqual(ControlledNetworkProtocol.requests.count, 1)
         clock.advance(by: .milliseconds(1))
         await fulfillment(of: [second], timeout: 2)
@@ -747,8 +738,8 @@ final class NetworkSessionOwnerTests: XCTestCase {
         await fulfillment(of: [started], timeout: 2)
         ControlledNetworkProtocol.beginResponse(authorization: "Bearer synthetic", streaming: true)
         ControlledNetworkProtocol.fragment(authorization: "Bearer synthetic", bytes: Data("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"first\"}}]}\n\n".utf8))
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while editor.previewText != "first" && ContinuousClock.now < deadline { await Task.yield() }
+        let delivered = await waitUntil { editor.previewText == "first" }
+        XCTAssertTrue(delivered, "Expected first preview delta before deadline")
         XCTAssertEqual(editor.previewText, "first", "Real adapter/parser/publication must deliver the first delta")
         let lateData = try XCTUnwrap(ControlledNetworkProtocol.captureLateFragment(
             authorization: "Bearer synthetic",
@@ -800,11 +791,23 @@ final class NetworkSessionOwnerTests: XCTestCase {
     }
 
     private func waitForAdmissionCount(_ expected: Int, in owner: NetworkSessionOwner) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while try pendingAdmissionCount(in: owner) < expected && ContinuousClock.now < deadline {
-            await Task.yield()
+        var mirrorError: Error?
+        let reached = await waitUntil {
+            do {
+                return try pendingAdmissionCount(in: owner) >= expected
+            } catch {
+                mirrorError = error
+                return true
+            }
         }
-        XCTAssertEqual(try pendingAdmissionCount(in: owner), expected)
+        if let mirrorError {
+            throw mirrorError
+        }
+        let actual = try pendingAdmissionCount(in: owner)
+        XCTAssertTrue(reached, "Expected \(expected) pending admission(s) before deadline, got \(actual)")
+        if reached {
+            XCTAssertEqual(actual, expected)
+        }
     }
 }
 
