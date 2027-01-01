@@ -2154,7 +2154,7 @@ final class SettingsViewModelTests: XCTestCase {
         _ expected: Int,
         checker: ControlledConnectionChecker
     ) async -> Bool {
-        let reached = await waitUntil { await checker.callCount() == expected }
+        let reached = await checker.waitForCalls(expected)
         if !reached {
             let count = await checker.callCount()
             XCTFail("Timed out waiting for \(expected) connection call(s), got \(count)")
@@ -2179,9 +2179,7 @@ final class SettingsViewModelTests: XCTestCase {
         _ expected: Int,
         client: RecordingEditorAPIClient
     ) async -> Bool {
-        let reached = await waitUntil {
-            await client.recordedCalls().count == expected
-        }
+        let reached = await client.waitForCalls(expected)
         if !reached {
             let count = await client.recordedCalls().count
             XCTFail("Timed out waiting for \(expected) editor call(s), got \(count)")
@@ -2193,7 +2191,7 @@ final class SettingsViewModelTests: XCTestCase {
         _ expected: Int,
         client: PausedEditorAPIClient
     ) async -> Bool {
-        let reached = await waitUntil { await client.recordedCalls().count == expected }
+        let reached = await client.waitForCalls(expected)
         if !reached {
             XCTFail("Timed out waiting for paused editor call")
         }
@@ -2214,12 +2212,11 @@ final class SettingsViewModelTests: XCTestCase {
     private func waitForRecordedCall(
         checker: RecordingConnectionChecker
     ) async -> RecordingConnectionChecker.Call? {
-        let reached = await waitUntil { await checker.recordedCall() != nil }
-        guard reached else {
+        let call = await checker.waitForCall()
+        if call == nil {
             XCTFail("Timed out waiting for a recorded connection check call")
-            return nil
         }
-        return await checker.recordedCall()
+        return call
     }
 }
 
@@ -2256,26 +2253,56 @@ private actor MemoryCredentialStore: AsyncCredentialStoring {
 }
 
 private actor RecordingConnectionChecker: ConnectionChecking {
-    struct Call {
+    struct Call: Sendable {
         let url: URL
         let model: String
         let apiKey: String
     }
 
     private var call: Call?
+    private var callWaiters: [UUID: CheckedContinuation<Call?, Never>] = [:]
 
     func checkConnection(baseURL: URL, model: String, apiKey: String) async throws {
-        call = Call(url: baseURL, model: model, apiKey: apiKey)
+        let recorded = Call(url: baseURL, model: model, apiKey: apiKey)
+        call = recorded
+        let waiters = callWaiters.values
+        callWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume(returning: recorded)
+        }
     }
 
     func recordedCall() -> Call? {
         call
+    }
+
+    func waitForCall(timeout: Duration = .seconds(2)) async -> Call? {
+        if let call { return call }
+        return await waitWithTimeout(
+            timeout: timeout,
+            timeoutValue: nil,
+            register: { id, continuation in
+                if let call = self.call {
+                    continuation.resume(returning: call)
+                } else {
+                    self.callWaiters[id] = continuation
+                }
+            },
+            cancel: { id in
+                await self.finishCallWaiter(id)
+            }
+        )
+    }
+
+    private func finishCallWaiter(_ id: UUID) {
+        callWaiters.removeValue(forKey: id)?.resume(returning: nil)
     }
 }
 
 private actor ControlledConnectionChecker: ConnectionChecking {
     private var calls: [(url: URL, model: String, apiKey: String)] = []
     private var continuations: [CheckedContinuation<Void, any Error>] = []
+    private var callWaiters = CountWaiters()
     private nonisolated let cancelledCalls = Mutex(0)
 
     func checkConnection(baseURL: URL, model: String, apiKey: String) async throws {
@@ -2283,6 +2310,7 @@ private actor ControlledConnectionChecker: ConnectionChecking {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 continuations.append(continuation)
+                callWaiters.resume(matching: continuations.count)
             }
         } onCancel: {
             self.cancelledCalls.withLock { $0 += 1 }
@@ -2291,6 +2319,31 @@ private actor ControlledConnectionChecker: ConnectionChecking {
 
     func callCount() -> Int {
         calls.count
+    }
+
+    func waitForCalls(_ count: Int, timeout: Duration = .seconds(2)) async -> Bool {
+        if continuations.count == count { return true }
+        if continuations.count > count { return false }
+        return await waitWithTimeout(
+            timeout: timeout,
+            timeoutValue: false,
+            register: { id, continuation in
+                if self.continuations.count == count {
+                    continuation.resume(returning: true)
+                } else if self.continuations.count > count {
+                    continuation.resume(returning: false)
+                } else {
+                    self.callWaiters.register(id: id, expected: count, continuation: continuation)
+                }
+            },
+            cancel: { id in
+                await self.finishCallWaiter(id, result: false)
+            }
+        )
+    }
+
+    private func finishCallWaiter(_ id: UUID, result: Bool) {
+        callWaiters.finish(id, result: result)
     }
 
     nonisolated func cancellationCount() -> Int {
@@ -2316,14 +2369,41 @@ private actor ControlledConnectionChecker: ConnectionChecking {
 
 private actor RecordingEditorAPIClient: EditorAPIClient {
     private var calls: [EditorRequest] = []
+    private var callWaiters = CountWaiters()
 
     func clean(_ request: EditorRequest, onPreview: @escaping @Sendable (String) -> Void) async throws -> String {
         calls.append(request)
+        callWaiters.resume(matching: calls.count)
         return "Готово"
     }
 
     func recordedCalls() -> [EditorRequest] {
         calls
+    }
+
+    func waitForCalls(_ count: Int, timeout: Duration = .seconds(2)) async -> Bool {
+        if calls.count == count { return true }
+        if calls.count > count { return false }
+        return await waitWithTimeout(
+            timeout: timeout,
+            timeoutValue: false,
+            register: { id, continuation in
+                if self.calls.count == count {
+                    continuation.resume(returning: true)
+                } else if self.calls.count > count {
+                    continuation.resume(returning: false)
+                } else {
+                    self.callWaiters.register(id: id, expected: count, continuation: continuation)
+                }
+            },
+            cancel: { id in
+                await self.finishCallWaiter(id, result: false)
+            }
+        )
+    }
+
+    private func finishCallWaiter(_ id: UUID, result: Bool) {
+        callWaiters.finish(id, result: result)
     }
 }
 
@@ -2366,16 +2446,43 @@ private actor FailingCredentialStore: AsyncCredentialStoring {
 private actor PausedEditorAPIClient: EditorAPIClient {
     private var calls: [EditorRequest] = []
     private var continuations: [CheckedContinuation<String, any Error>] = []
+    private var callWaiters = CountWaiters()
 
     func clean(_ request: EditorRequest, onPreview: @escaping @Sendable (String) -> Void) async throws -> String {
         calls.append(request)
         return try await withCheckedThrowingContinuation { continuation in
             continuations.append(continuation)
+            callWaiters.resume(matching: continuations.count)
         }
     }
 
     func recordedCalls() -> [EditorRequest] {
         calls
+    }
+
+    func waitForCalls(_ count: Int, timeout: Duration = .seconds(2)) async -> Bool {
+        if continuations.count == count { return true }
+        if continuations.count > count { return false }
+        return await waitWithTimeout(
+            timeout: timeout,
+            timeoutValue: false,
+            register: { id, continuation in
+                if self.continuations.count == count {
+                    continuation.resume(returning: true)
+                } else if self.continuations.count > count {
+                    continuation.resume(returning: false)
+                } else {
+                    self.callWaiters.register(id: id, expected: count, continuation: continuation)
+                }
+            },
+            cancel: { id in
+                await self.finishCallWaiter(id, result: false)
+            }
+        )
+    }
+
+    private func finishCallWaiter(_ id: UUID, result: Bool) {
+        callWaiters.finish(id, result: result)
     }
 
     func succeed(call index: Int, with value: String) {
@@ -2421,6 +2528,7 @@ private actor RecordingResetCredentials: AsyncCredentialStoring {
     private var key: String?
     private var origin: String?
     private var deleteContinuation: CheckedContinuation<Void, any Error>?
+    private var deleteWaiters = CountWaiters()
     private var deleteCount = 0
     private var saves: [SaveCall] = []
 
@@ -2450,21 +2558,43 @@ private actor RecordingResetCredentials: AsyncCredentialStoring {
         deleteCount += 1
         try await withCheckedThrowingContinuation { continuation in
             deleteContinuation = continuation
+            deleteWaiters.resume(matching: deleteCount)
         }
         key = nil
         origin = nil
     }
 
-    func waitForDelete(_ count: Int = 1) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while deleteCount != count || deleteContinuation == nil {
-            guard ContinuousClock.now < deadline else {
-                XCTFail("Timed out waiting for credential deletion")
-                return false
-            }
-            try? await Task.sleep(for: .milliseconds(1))
+    func waitForDelete(_ count: Int = 1, timeout: Duration = .seconds(2)) async -> Bool {
+        if deleteCount == count && deleteContinuation != nil { return true }
+        let reached: Bool
+        if deleteCount > count {
+            reached = false
+        } else {
+            reached = await waitWithTimeout(
+                timeout: timeout,
+                timeoutValue: false,
+                register: { id, continuation in
+                    if self.deleteCount == count && self.deleteContinuation != nil {
+                        continuation.resume(returning: true)
+                    } else if self.deleteCount > count {
+                        continuation.resume(returning: false)
+                    } else {
+                        self.deleteWaiters.register(id: id, expected: count, continuation: continuation)
+                    }
+                },
+                cancel: { id in
+                    await self.finishDeleteWaiter(id, result: false)
+                }
+            )
         }
-        return true
+        if !reached {
+            XCTFail("Timed out waiting for credential deletion")
+        }
+        return reached
+    }
+
+    private func finishDeleteWaiter(_ id: UUID, result: Bool) {
+        deleteWaiters.finish(id, result: result)
     }
 
     func finishDelete() {
@@ -2488,39 +2618,84 @@ private actor RecordingResetCredentials: AsyncCredentialStoring {
 
 private actor ControlledSettingsCredentials: AsyncCredentialStoring {
     private var reads: [CheckedContinuation<String?, any Error>] = []
+    private var readWaiters = CountWaiters()
     private var write: CheckedContinuation<Void, any Error>?
+    private var writeWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private(set) var deletes = 0
     private(set) var readCount = 0
     func apiKey(for providerURL: URL) async throws -> String? {
         readCount += 1
-        return try await withCheckedThrowingContinuation { reads.append($0) }
+        return try await withCheckedThrowingContinuation { continuation in
+            reads.append(continuation)
+            readWaiters.resume(matching: reads.count)
+        }
     }
     func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) async throws {
         operation.markStarted()
-        try await withCheckedThrowingContinuation { write = $0 }
+        try await withCheckedThrowingContinuation { continuation in
+            write = continuation
+            let waiters = writeWaiters.values
+            writeWaiters.removeAll()
+            for waiter in waiters {
+                waiter.resume(returning: true)
+            }
+        }
     }
     func deleteAPIKey(operation: CredentialWriteOperation) async throws { deletes += 1 }
-    func waitForReads(_ count: Int) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while reads.count != count && ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(1))
+    func waitForReads(_ count: Int, timeout: Duration = .seconds(2)) async -> Bool {
+        if reads.count == count { return true }
+        let reached: Bool
+        if reads.count > count {
+            reached = false
+        } else {
+            reached = await waitWithTimeout(
+                timeout: timeout,
+                timeoutValue: false,
+                register: { id, continuation in
+                    if self.reads.count == count {
+                        continuation.resume(returning: true)
+                    } else if self.reads.count > count {
+                        continuation.resume(returning: false)
+                    } else {
+                        self.readWaiters.register(id: id, expected: count, continuation: continuation)
+                    }
+                },
+                cancel: { id in
+                    await self.finishReadWaiter(id, result: false)
+                }
+            )
         }
-        if reads.count != count {
+        if !reached {
             XCTFail("Timed out waiting for \(count) credential read(s), got \(reads.count)")
-            return false
         }
-        return true
+        return reached
     }
-    func waitForWrite() async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while write == nil && ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(1))
-        }
-        if write == nil {
+    func waitForWrite(timeout: Duration = .seconds(2)) async -> Bool {
+        if write != nil { return true }
+        let reached = await waitWithTimeout(
+            timeout: timeout,
+            timeoutValue: false,
+            register: { id, continuation in
+                if self.write != nil {
+                    continuation.resume(returning: true)
+                } else {
+                    self.writeWaiters[id] = continuation
+                }
+            },
+            cancel: { id in
+                await self.finishWriteWaiter(id, result: false)
+            }
+        )
+        if !reached {
             XCTFail("Timed out waiting for credential write to start")
-            return false
         }
-        return true
+        return reached
+    }
+    private func finishReadWaiter(_ id: UUID, result: Bool) {
+        readWaiters.finish(id, result: result)
+    }
+    private func finishWriteWaiter(_ id: UUID, result: Bool) {
+        writeWaiters.removeValue(forKey: id)?.resume(returning: result)
     }
     func finishRead(_ index: Int, key: String?) {
         guard reads.indices.contains(index) else {
@@ -2537,4 +2712,53 @@ private actor ControlledSettingsCredentials: AsyncCredentialStoring {
         reads[index].resume(throwing: error)
     }
     func finishWrite() { write?.resume(); write = nil }
+}
+
+private struct CountWaiters {
+    private var waiters: [UUID: (expected: Int, continuation: CheckedContinuation<Bool, Never>)] = [:]
+
+    mutating func register(id: UUID, expected: Int, continuation: CheckedContinuation<Bool, Never>) {
+        waiters[id] = (expected, continuation)
+    }
+
+    mutating func resume(matching current: Int) {
+        let matched = waiters.compactMap { id, waiter -> (UUID, Bool)? in
+            if current == waiter.expected { return (id, true) }
+            if current > waiter.expected { return (id, false) }
+            return nil
+        }
+        for (id, result) in matched {
+            waiters.removeValue(forKey: id)?.continuation.resume(returning: result)
+        }
+    }
+
+    mutating func finish(_ id: UUID, result: Bool) {
+        waiters.removeValue(forKey: id)?.continuation.resume(returning: result)
+    }
+}
+
+private func waitWithTimeout<Value: Sendable>(
+    timeout: Duration = .seconds(2),
+    timeoutValue: Value,
+    isolation: isolated (any Actor)? = #isolation,
+    register: (UUID, CheckedContinuation<Value, Never>) -> Void,
+    cancel: @escaping @Sendable (UUID) async -> Void
+) async -> Value {
+    let id = UUID()
+    let timeoutTask = Task {
+        try await Task.sleep(for: timeout)
+        await cancel(id)
+    }
+    defer { timeoutTask.cancel() }
+    return await withTaskCancellationHandler {
+        await withCheckedContinuation { continuation in
+            if Task.isCancelled {
+                continuation.resume(returning: timeoutValue)
+            } else {
+                register(id, continuation)
+            }
+        }
+    } onCancel: {
+        Task { await cancel(id) }
+    }
 }
