@@ -639,6 +639,172 @@ final class EditorResultSurfaceTests: XCTestCase {
         XCTAssertEqual(model.text, tallText, "Dismantled editor must stop observing window UndoManager notifications")
     }
 
+    func testNonEditableResultUpdatesPreserveSourceEditorUndoHistory() async throws {
+        let api = ResultSurfaceAPI()
+        let credentials = ResultSurfaceCredentials()
+        let surface = try await makeEditorSurface(api: api, credentials: credentials)
+        defer {
+            surface.tearDown()
+            Task { await api.finish("") }
+        }
+        let editor = surface.editor
+        let host = surface.host
+        let window = surface.window
+        let history = surface.history
+        host.layoutSubtreeIfNeeded()
+
+        let sourceContainer = try XCTUnwrap(textContainers(in: host).first)
+        let sourceTextView = sourceContainer.textView
+        XCTAssertTrue(sourceTextView.isEditable)
+        XCTAssertTrue(window.makeFirstResponder(sourceTextView))
+        let undoManager = try XCTUnwrap(sourceTextView.undoManager)
+        XCTAssertTrue(undoManager === window.undoManager, "Source editor must use the window UndoManager")
+
+        // Create two distinct undo groups in sourceEditor.
+        sourceTextView.insertText("Первая фраза", replacementRange: NSRange(location: 0, length: 0))
+        try await waitUntil(in: host) {
+            undoManager.groupingLevel == 0 && sourceContainer.trailingAccessoryButton?.isEnabled == true
+        }
+        sourceTextView.breakUndoCoalescing()
+        sourceTextView.insertText(
+            " и дополнение",
+            replacementRange: NSRange(location: (sourceTextView.string as NSString).length, length: 0)
+        )
+        try await waitUntil(in: host) { undoManager.groupingLevel == 0 }
+        XCTAssertEqual(editor.source, "Первая фраза и дополнение")
+        XCTAssertTrue(undoManager.canUndo)
+
+        // Submit with streaming preview enabled.
+        editor.submit(
+            baseURL: URL(string: "https://fixture.invalid")!,
+            model: "fixture",
+            partialPreviewEnabled: true
+        )
+        await waitForRequest(api)
+        try await waitUntil(in: host) { !sourceTextView.isEditable }
+
+        // First preview chunk mounts textResult and sets initial non-editable text.
+        await api.preview("Черновик")
+        let preview = try await waitForText("Черновик", in: host)
+        XCTAssertFalse(preview === sourceTextView)
+        XCTAssertFalse(preview.isEditable)
+        XCTAssertFalse(preview.allowsUndo, "Non-editable result surface must disable allowsUndo")
+        XCTAssertTrue(undoManager.canUndo, "Initial streaming preview must not clear source undo history")
+
+        // Incremental streaming append on textResult must also preserve source undo history.
+        await api.preview("Черновик с продолжением.")
+        let appendedPreview = try await waitForText("Черновик с продолжением.", in: host)
+        XCTAssertTrue(appendedPreview === preview)
+        XCTAssertTrue(undoManager.canUndo, "Incremental streaming preview append must not clear source undo history")
+
+        // Final result replacement on textResult must also preserve source undo history.
+        let finalResult = "Готовый очищенный текст."
+        await api.finish(finalResult)
+        try await waitUntil(in: host) {
+            editor.state == .success
+                && sourceTextView.isEditable
+                && self.textViews(in: host).contains { $0.string == finalResult && $0.isSelectable }
+        }
+        let finalResultView = try XCTUnwrap(textViews(in: host).first { $0.string == finalResult })
+        XCTAssertFalse(finalResultView.allowsUndo, "Final non-editable result surface must disable allowsUndo")
+        XCTAssertTrue(sourceTextView.allowsUndo, "Editable source surface must restore allowsUndo after completion")
+        XCTAssertTrue(undoManager.canUndo, "Final result update must not clear source undo history")
+
+        // Undoing in sourceEditor must cleanly undo both user edit groups and keep model in sync.
+        XCTAssertTrue(window.makeFirstResponder(sourceTextView))
+        undoManager.undo()
+        try await waitUntil(in: host) { undoManager.groupingLevel == 0 }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(sourceTextView.string, "Первая фраза")
+        XCTAssertEqual(editor.source, "Первая фраза")
+        XCTAssertEqual(editor.state, .ready)
+        XCTAssertTrue(undoManager.canUndo)
+        XCTAssertTrue(undoManager.canRedo)
+
+        undoManager.undo()
+        try await waitUntil(in: host) {
+            undoManager.groupingLevel == 0 && sourceContainer.trailingAccessoryButton?.isEnabled == false
+        }
+        XCTAssertEqual(sourceTextView.string, "")
+        XCTAssertEqual(editor.source, "")
+        XCTAssertEqual(editor.state, .empty)
+        XCTAssertFalse(sourceContainer.placeholderLabel.isHidden)
+        XCTAssertFalse(undoManager.canUndo)
+        XCTAssertTrue(undoManager.canRedo)
+
+        undoManager.redo()
+        try await waitUntil(in: host) {
+            undoManager.groupingLevel == 0 && sourceContainer.trailingAccessoryButton?.isEnabled == true
+        }
+        XCTAssertEqual(sourceTextView.string, "Первая фраза")
+        XCTAssertEqual(editor.source, "Первая фраза")
+        await history.flushPendingPersistence()
+    }
+
+    func testProgrammaticSourceReplacementAndResetClearSourceUndoStack() async throws {
+        let clock = MutableTestClock(Date(timeIntervalSince1970: 1_700_000_000))
+        let api = ResultSurfaceAPI()
+        let credentials = ResultSurfaceCredentials()
+        let surface = try await makeEditorSurface(
+            api: api,
+            credentials: credentials,
+            now: { clock.current }
+        )
+        defer {
+            surface.tearDown()
+            Task { await api.finish("") }
+        }
+        let editor = surface.editor
+        let host = surface.host
+        let window = surface.window
+        host.layoutSubtreeIfNeeded()
+
+        let sourceContainer = try XCTUnwrap(textContainers(in: host).first)
+        let sourceTextView = sourceContainer.textView
+        XCTAssertTrue(window.makeFirstResponder(sourceTextView))
+        let undoManager = try XCTUnwrap(sourceTextView.undoManager)
+
+        // 1. User edit followed by explicit clear() must clear the undo stack.
+        sourceTextView.insertText("Текст для очистки", replacementRange: NSRange(location: 0, length: 0))
+        try await waitUntil(in: host) {
+            undoManager.groupingLevel == 0 && sourceContainer.trailingAccessoryButton?.isEnabled == true
+        }
+        XCTAssertTrue(undoManager.canUndo)
+
+        editor.clear()
+        try await waitUntil(in: host) {
+            editor.state == .empty && sourceTextView.string.isEmpty
+        }
+        XCTAssertFalse(undoManager.canUndo, "editor.clear() must clear source undo history")
+        XCTAssertFalse(undoManager.canRedo, "editor.clear() must clear source redo history")
+
+        // 2. User edit followed by idle reset must clear the undo stack.
+        sourceTextView.insertText("Текст до простоя", replacementRange: NSRange(location: 0, length: 0))
+        try await waitUntil(in: host) {
+            undoManager.groupingLevel == 0 && sourceContainer.trailingAccessoryButton?.isEnabled == true
+        }
+        XCTAssertTrue(undoManager.canUndo)
+
+        editor.popoverDidHide()
+        clock.advance(by: EditorViewModel.idleResetInterval)
+        editor.popoverWillShow()
+        try await waitUntil(in: host) {
+            editor.state == .empty && sourceTextView.string.isEmpty
+        }
+        XCTAssertFalse(undoManager.canUndo, "Idle reset must clear source undo history")
+        XCTAssertFalse(undoManager.canRedo, "Idle reset must clear source redo history")
+
+        // 3. Direct programmatic replacement of source text must clear the undo stack.
+        sourceTextView.insertText("Пользовательский ввод", replacementRange: NSRange(location: 0, length: 0))
+        try await waitUntil(in: host) { undoManager.groupingLevel == 0 }
+        XCTAssertTrue(undoManager.canUndo)
+
+        editor.source = "Программная замена"
+        try await waitUntil(in: host) { sourceTextView.string == "Программная замена" }
+        XCTAssertFalse(undoManager.canUndo, "Programmatic source replacement must clear source undo history")
+        XCTAssertFalse(undoManager.canRedo, "Programmatic source replacement must clear source redo history")
+    }
+
     func testQuoteStrippedFinalizationKeepsMidScrollAndClampsBottomScroll() async throws {
         try await assertQuoteStrippedFinalization(scrollToBottom: false)
         try await assertQuoteStrippedFinalization(scrollToBottom: true)
@@ -741,7 +907,8 @@ final class EditorResultSurfaceTests: XCTestCase {
         waitForHistory: Bool = true,
         waitForSettings: Bool = true,
         emptySizingOptions: Bool = false,
-        appearance: NSAppearance? = nil
+        appearance: NSAppearance? = nil,
+        now: @escaping @Sendable () -> Date = { Date() }
     ) async throws -> EditorSurfaceFixture {
         _ = NSApplication.shared
         let resolved: SurfaceEnvironment
@@ -754,7 +921,8 @@ final class EditorResultSurfaceTests: XCTestCase {
             apiClient: api,
             credentials: editorCredentials ?? credentials,
             clipboard: clipboard,
-            history: history
+            history: history,
+            now: now
         )
         let host = NSHostingView(rootView: EditorView(
             editor: editor,
@@ -1007,6 +1175,27 @@ private final class EditableProbeModel: ObservableObject {
     init(text: String, isMounted: Bool) {
         self.text = text
         self.isMounted = isMounted
+    }
+}
+
+private final class MutableTestClock: @unchecked Sendable {
+    private let mutex = NSLock()
+    private var value: Date
+
+    init(_ initial: Date) {
+        self.value = initial
+    }
+
+    var current: Date {
+        mutex.lock()
+        defer { mutex.unlock() }
+        return value
+    }
+
+    func advance(by seconds: TimeInterval) {
+        mutex.lock()
+        value = value.addingTimeInterval(seconds)
+        mutex.unlock()
     }
 }
 

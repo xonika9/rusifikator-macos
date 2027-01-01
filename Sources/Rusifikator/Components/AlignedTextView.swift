@@ -108,7 +108,9 @@ struct AlignedTextView: NSViewRepresentable {
             } else {
                 container.textView.string = text
             }
-            container.textView.undoManager?.removeAllActions()
+            if isEditable {
+                container.textView.undoManager?.removeAllActions()
+            }
             container.layOutWholeText()
             if preservesScrollPosition {
                 var bounds = clip.bounds
@@ -143,6 +145,9 @@ struct AlignedTextView: NSViewRepresentable {
         container.trailingAccessoryButton = trailingAccessoryButton
         if textView.isEditable != isEditable {
             textView.isEditable = isEditable
+        }
+        if textView.allowsUndo != isEditable {
+            textView.allowsUndo = isEditable
         }
         if textView.isSelectable != isSelectable {
             textView.isSelectable = isSelectable
@@ -243,7 +248,7 @@ struct AlignedTextView: NSViewRepresentable {
                 return
             }
             let textView = container.textView
-            guard !(textView.string as NSString).isEqual(to: text.wrappedValue) else {
+            guard textView.string != text.wrappedValue else {
                 return
             }
             syncText(from: textView)
