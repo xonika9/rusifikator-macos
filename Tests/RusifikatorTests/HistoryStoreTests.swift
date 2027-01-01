@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Observation
 import Synchronization
@@ -816,6 +817,173 @@ final class HistoryStoreTests: XCTestCase {
         var isDirectory: ObjCBool = false
         XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDirectory))
         XCTAssertTrue(isDirectory.boolValue)
+    }
+
+    func testSymlinkAtHistoryPathFailsLoadWithoutReadingOrOverwritingTarget() async throws {
+        let fileURL = temporaryFileURL()
+        let directoryURL = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: directoryURL,
+            withIntermediateDirectories: true
+        )
+        let targetURL = directoryURL.appendingPathComponent("target.json")
+        let targetEntry = entry("Секретный исходник", "Секретный результат", at: 1)
+        let targetData = try JSONEncoder().encode([targetEntry])
+        try targetData.write(to: targetURL)
+        try FileManager.default.createSymbolicLink(at: fileURL, withDestinationURL: targetURL)
+
+        let persistence = HistoryPersistence(fileURL: fileURL)
+        let loadResult = await persistence.load(maximumEntryCount: HistoryStore.maximumEntryCount)
+        XCTAssertEqual(loadResult, .failed)
+
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+        XCTAssertNotNil(store.persistenceErrorMessage)
+        XCTAssertTrue(store.entries.isEmpty)
+        XCTAssertFalse(store.canClear)
+
+        store.record(source: "Новый", result: "Готово")
+        await store.flushPendingPersistence()
+        XCTAssertNotNil(store.persistenceErrorMessage)
+
+        XCTAssertEqual(try Data(contentsOf: targetURL), targetData)
+        var linkStat = stat()
+        XCTAssertEqual(lstat(fileURL.path, &linkStat), 0)
+        XCTAssertEqual(linkStat.st_mode & S_IFMT, S_IFLNK)
+
+        try FileManager.default.removeItem(at: targetURL)
+        let danglingResult = await persistence.load(maximumEntryCount: HistoryStore.maximumEntryCount)
+        XCTAssertEqual(danglingResult, .failed)
+    }
+
+    func testFIFOAtHistoryPathFailsLoadPromptlyWithoutBlocking() async throws {
+        let fileURL = temporaryFileURL()
+        let directoryURL = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: directoryURL,
+            withIntermediateDirectories: true
+        )
+        XCTAssertEqual(mkfifo(fileURL.path, 0o600), 0)
+
+        let persistence = HistoryPersistence(fileURL: fileURL)
+        let start = ContinuousClock.now
+        let loadResult = await persistence.load(maximumEntryCount: HistoryStore.maximumEntryCount)
+        let elapsed = start.duration(to: .now)
+
+        XCTAssertEqual(loadResult, .failed)
+        XCTAssertLessThan(elapsed, .seconds(2))
+
+        let store = HistoryStore(persistence: persistence)
+        await store.waitForInitialLoad()
+        XCTAssertNotNil(store.persistenceErrorMessage)
+        XCTAssertFalse(store.canClear)
+
+        store.record(source: "Новый", result: "Готово")
+        await store.flushPendingPersistence()
+        XCTAssertNotNil(store.persistenceErrorMessage)
+
+        var fifoStat = stat()
+        XCTAssertEqual(lstat(fileURL.path, &fifoStat), 0)
+        XCTAssertEqual(fifoStat.st_mode & S_IFMT, S_IFIFO)
+    }
+
+    func testOversizedFileFailsLoadWithoutOverwriting() async throws {
+        let fileURL = temporaryFileURL()
+        let directoryURL = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: directoryURL,
+            withIntermediateDirectories: true
+        )
+        let stored = entry("Исходник", "Результат", at: 1)
+        let encoded = try JSONEncoder().encode([stored])
+        try encoded.write(to: fileURL)
+
+        let exactCapPersistence = HistoryPersistence(
+            fileURL: fileURL,
+            maximumFileSizeBytes: encoded.count
+        )
+        let exactResult = await exactCapPersistence.load(
+            maximumEntryCount: HistoryStore.maximumEntryCount
+        )
+        XCTAssertEqual(exactResult, .loaded([stored]))
+
+        let tightCapPersistence = HistoryPersistence(
+            fileURL: fileURL,
+            maximumFileSizeBytes: encoded.count - 1
+        )
+        let oversizedResult = await tightCapPersistence.load(
+            maximumEntryCount: HistoryStore.maximumEntryCount
+        )
+        XCTAssertEqual(oversizedResult, .failed)
+
+        let store = HistoryStore(persistence: tightCapPersistence)
+        await store.waitForInitialLoad()
+        XCTAssertNotNil(store.persistenceErrorMessage)
+        XCTAssertTrue(store.entries.isEmpty)
+        store.record(source: "Новый", result: "Готово")
+        await store.flushPendingPersistence()
+        XCTAssertEqual(try Data(contentsOf: fileURL), encoded)
+
+        let sparseFileURL = directoryURL.appendingPathComponent("sparse-history.json")
+        let fd = open(sparseFileURL.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        let oversizedDefaultBytes = Int64(HistoryPersistence.defaultMaximumFileSizeBytes) + 1
+        XCTAssertEqual(ftruncate(fd, oversizedDefaultBytes), 0)
+        XCTAssertEqual(close(fd), 0)
+
+        let defaultCapPersistence = HistoryPersistence(fileURL: sparseFileURL)
+        let sparseResult = await defaultCapPersistence.load(
+            maximumEntryCount: HistoryStore.maximumEntryCount
+        )
+        XCTAssertEqual(sparseResult, .failed)
+    }
+
+    func testFileGrowingPastCapDuringReadFailsLoad() async throws {
+        let fileURL = temporaryFileURL()
+        let directoryURL = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: directoryURL,
+            withIntermediateDirectories: true
+        )
+        let stored = entry("Исходник", "Результат", at: 1)
+        let encoded = try JSONEncoder().encode([stored])
+        try encoded.write(to: fileURL)
+
+        let persistence = HistoryPersistence(
+            fileURL: fileURL,
+            hooks: HistoryPersistenceHooks(afterLoadStat: { url in
+                guard let handle = try? FileHandle(forUpdating: url) else {
+                    return
+                }
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: Data(" ".utf8))
+            }),
+            maximumFileSizeBytes: encoded.count
+        )
+
+        let loadResult = await persistence.load(
+            maximumEntryCount: HistoryStore.maximumEntryCount
+        )
+        XCTAssertEqual(loadResult, .failed)
+    }
+
+    func testPersistCreatesNewSupportDirectoryWithOwnerOnlyPermissions() async throws {
+        let baseFileURL = temporaryFileURL()
+        let nestedDirectoryURL = baseFileURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("nested", isDirectory: true)
+        let fileURL = nestedDirectoryURL.appendingPathComponent("history.json")
+        let persistence = HistoryPersistence(fileURL: fileURL)
+        let stored = entry("Исходник", "Результат", at: 1)
+
+        try await persistence.persist([stored], generation: 1)
+
+        XCTAssertEqual(filePermissions(at: baseFileURL.deletingLastPathComponent()), 0o700)
+        XCTAssertEqual(filePermissions(at: nestedDirectoryURL), 0o700)
+        XCTAssertEqual(filePermissions(at: fileURL), 0o600)
+        let loaded = await persistence.load(maximumEntryCount: HistoryStore.maximumEntryCount)
+        XCTAssertEqual(loaded, .loaded([stored]))
     }
 
     func testSuccessfulInitialLoadRetryWithNoNewEntriesRestoresWithoutPersisting() async {

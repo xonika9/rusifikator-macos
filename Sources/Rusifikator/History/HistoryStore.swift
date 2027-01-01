@@ -542,32 +542,42 @@ private enum HistoryStoreError: LocalizedError {
 struct HistoryPersistenceHooks: Sendable {
     var beforeWrite: (@Sendable (URL) throws -> Void)?
     var beforeReplace: (@Sendable (URL) throws -> Void)?
+    var afterLoadStat: (@Sendable (URL) -> Void)?
 }
 
 actor HistoryPersistence: HistoryPersisting {
+    static let defaultMaximumFileSizeBytes = 64 * 1024 * 1024
+
+    private enum FileReadOutcome {
+        case loaded(Data)
+        case missing
+        case failed
+    }
+
     private let fileURL: URL
     private let hooks: HistoryPersistenceHooks
+    private let maximumFileSizeBytes: Int
     private let fileManager = FileManager.default
     private var latestGeneration = 0
 
     init(
         fileURL: URL,
-        hooks: HistoryPersistenceHooks = HistoryPersistenceHooks()
+        hooks: HistoryPersistenceHooks = HistoryPersistenceHooks(),
+        maximumFileSizeBytes: Int = HistoryPersistence.defaultMaximumFileSizeBytes
     ) {
         self.fileURL = fileURL
         self.hooks = hooks
+        self.maximumFileSizeBytes = max(0, maximumFileSizeBytes)
     }
 
     func load(maximumEntryCount: Int) -> HistoryLoadResult {
         let data: Data
-        do {
-            data = try Data(contentsOf: fileURL)
-        } catch {
-            let nsError = error as NSError
-            if nsError.domain == NSCocoaErrorDomain,
-               nsError.code == NSFileReadNoSuchFileError {
-                return .missing
-            }
+        switch readRegularFile(at: fileURL) {
+        case let .loaded(loadedData):
+            data = loadedData
+        case .missing:
+            return .missing
+        case .failed:
             return .failed
         }
         do {
@@ -578,6 +588,85 @@ actor HistoryPersistence: HistoryPersisting {
             return .loaded(Array(decoded.prefix(maximumEntryCount)))
         } catch {
             return .corrupted
+        }
+    }
+
+    private func readRegularFile(at url: URL) -> FileReadOutcome {
+        url.withUnsafeFileSystemRepresentation { path in
+            guard let path else {
+                return .failed
+            }
+
+            var fileDescriptor: Int32 = -1
+            while true {
+                fileDescriptor = Darwin.open(
+                    path,
+                    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
+                )
+                if fileDescriptor >= 0 {
+                    break
+                }
+                let openErrno = errno
+                if openErrno == EINTR {
+                    continue
+                }
+                return openErrno == ENOENT ? .missing : .failed
+            }
+            defer {
+                _ = Darwin.close(fileDescriptor)
+            }
+
+            var fileStat = stat()
+            guard Darwin.fstat(fileDescriptor, &fileStat) == 0 else {
+                return .failed
+            }
+            guard (fileStat.st_mode & S_IFMT) == S_IFREG else {
+                return .failed
+            }
+            guard fileStat.st_size >= 0,
+                  fileStat.st_size <= Int64(maximumFileSizeBytes) else {
+                return .failed
+            }
+
+            hooks.afterLoadStat?(url)
+
+            let expectedSize = Int(fileStat.st_size)
+            var data = Data()
+            if expectedSize > 0 {
+                data.reserveCapacity(expectedSize)
+            }
+
+            let chunkSize = 64 * 1024
+            var buffer = [UInt8](repeating: 0, count: chunkSize)
+
+            while true {
+                let remaining = maximumFileSizeBytes - data.count
+                // Request up to remaining + 1 bytes so growth past the cap after fstat
+                // is detected even after reading exactly maximumFileSizeBytes.
+                let bytesToRead = remaining >= chunkSize ? chunkSize : remaining + 1
+                let (bytesRead, readErrno): (Int, Int32) = buffer.withUnsafeMutableBytes { rawBuffer in
+                    guard let baseAddress = rawBuffer.baseAddress else {
+                        return (-1, EINVAL)
+                    }
+                    let count = Darwin.read(fileDescriptor, baseAddress, bytesToRead)
+                    return (count, count < 0 ? errno : 0)
+                }
+                if bytesRead < 0 {
+                    if readErrno == EINTR {
+                        continue
+                    }
+                    return .failed
+                }
+                if bytesRead == 0 {
+                    break
+                }
+                if bytesRead > remaining {
+                    return .failed
+                }
+                data.append(contentsOf: buffer[0..<bytesRead])
+            }
+
+            return .loaded(data)
         }
     }
 
@@ -594,7 +683,8 @@ actor HistoryPersistence: HistoryPersisting {
         let directoryURL = fileURL.deletingLastPathComponent()
         try fileManager.createDirectory(
             at: directoryURL,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
         )
         try fileManager.setAttributes(
             [.posixPermissions: 0o700],
