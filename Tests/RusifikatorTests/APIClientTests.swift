@@ -1330,18 +1330,42 @@ final class APIClientTests: XCTestCase {
 
     func testPreviewCallbackCanCancelItsOwnRequestWithoutDeadlock() async {
         let cancellation = LockedCancellationTask()
+        let (startStream, startContinuation) = AsyncStream<Void>.makeStream()
+        let finishGate = DispatchSemaphore(value: 0)
+        defer { finishGate.signal() }
         let preview = expectation(description: "Raw preview invokes cancellation")
         let body = #"data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}"# + "\n\n"
-        URLProtocolStub.handler = { _ in .init(headers: ["Content-Type": "text/event-stream"], body: Data(body.utf8)) }
+        URLProtocolStub.handler = { _ in
+            .init(
+                headers: ["Content-Type": "text/event-stream"],
+                body: Data(body.utf8),
+                finishAfterPreview: finishGate
+            )
+        }
         let client = makeClient()
         let request = Task {
-            try await client.clean(text: "SOURCE", baseURL: URL(string: "https://example.com")!, model: "model", apiKey: "key", partialPreviewEnabled: true, onPreview: { _ in
-                cancellation.cancel()
-                preview.fulfill()
-            })
+            for await _ in startStream {}
+            return try await client.clean(
+                text: "SOURCE",
+                baseURL: URL(string: "https://example.com")!,
+                model: "model",
+                apiKey: "key",
+                partialPreviewEnabled: true,
+                onPreview: { _ in
+                    cancellation.cancel()
+                    preview.fulfill()
+                    finishGate.signal()
+                }
+            )
         }
         cancellation.store(request)
+        startContinuation.finish()
         await fulfillment(of: [preview], timeout: 2)
+        XCTAssertTrue(
+            cancellation.didCancelSynchronously,
+            "request.cancel() must execute synchronously inside onPreview"
+        )
+        XCTAssertTrue(request.isCancelled)
         do { _ = try await request.value; XCTFail("Cancelled request accepted") }
         catch { XCTAssertEqual(error as? APIError, .cancelled) }
     }
@@ -1831,6 +1855,7 @@ final class URLProtocolStub: URLProtocol, @unchecked Sendable {
         let redirectRequest: URLRequest?
         let errorAfterBody: (any Error)?
         let failAfterPreview: DispatchSemaphore?
+        let finishAfterPreview: DispatchSemaphore?
 
         init(
             statusCode: Int = 200,
@@ -1839,7 +1864,8 @@ final class URLProtocolStub: URLProtocol, @unchecked Sendable {
             chunkSize: Int? = nil,
             redirectRequest: URLRequest? = nil,
             errorAfterBody: (any Error)? = nil,
-            failAfterPreview: DispatchSemaphore? = nil
+            failAfterPreview: DispatchSemaphore? = nil,
+            finishAfterPreview: DispatchSemaphore? = nil
         ) {
             self.statusCode = statusCode
             self.headers = headers
@@ -1848,6 +1874,7 @@ final class URLProtocolStub: URLProtocol, @unchecked Sendable {
             self.redirectRequest = redirectRequest
             self.errorAfterBody = errorAfterBody
             self.failAfterPreview = failAfterPreview
+            self.finishAfterPreview = finishAfterPreview
         }
 
         static func json(_ value: String) -> Stub {
@@ -1859,6 +1886,10 @@ final class URLProtocolStub: URLProtocol, @unchecked Sendable {
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var storedHandler: Handler?
+
+    private let stopLock = NSLock()
+    private var isStopped = false
+    private var finishGate: DispatchSemaphore?
 
     static var handler: Handler? {
         get { lock.withLock { storedHandler } }
@@ -1923,6 +1954,18 @@ final class URLProtocolStub: URLProtocol, @unchecked Sendable {
                 } else {
                     client?.urlProtocol(self, didFailWithError: error)
                 }
+            } else if let gate = stub.finishAfterPreview {
+                let alreadyStopped = stopLock.withLock {
+                    finishGate = gate
+                    return isStopped
+                }
+                if !alreadyStopped {
+                    DispatchQueue.global().async { [self] in
+                        _ = gate.wait(timeout: .now() + 2)
+                        guard !stopLock.withLock({ isStopped }) else { return }
+                        client?.urlProtocolDidFinishLoading(self)
+                    }
+                }
             } else {
                 client?.urlProtocolDidFinishLoading(self)
             }
@@ -1931,7 +1974,13 @@ final class URLProtocolStub: URLProtocol, @unchecked Sendable {
         }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        let gate = stopLock.withLock { () -> DispatchSemaphore? in
+            isStopped = true
+            return finishGate
+        }
+        gate?.signal()
+    }
 }
 
 private func requestBody(_ request: URLRequest) throws -> Data {
@@ -1976,6 +2025,11 @@ private final class LockedCancellationTask: @unchecked Sendable {
     private let lock = NSLock()
     private var task: Task<String, any Error>?
     private var cancelled = false
+    private var cancelledSynchronously = false
+
+    var didCancelSynchronously: Bool {
+        lock.withLock { cancelledSynchronously }
+    }
 
     func store(_ task: Task<String, any Error>) {
         let shouldCancel = lock.withLock {
@@ -1992,6 +2046,8 @@ private final class LockedCancellationTask: @unchecked Sendable {
             cancelled = true
             return self.task
         }
-        task?.cancel()
+        guard let task else { return }
+        task.cancel()
+        lock.withLock { cancelledSynchronously = true }
     }
 }
