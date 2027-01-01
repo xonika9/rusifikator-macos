@@ -10,6 +10,7 @@ fail() {
 }
 
 (( $# <= 1 )) || fail "Usage: scripts/verify-release-artifacts.sh [artifact-directory]"
+require_calendar_version
 if (( $# == 1 )); then
   release_dir=${1:A}
   dmg_path="$release_dir/$dmg_name"

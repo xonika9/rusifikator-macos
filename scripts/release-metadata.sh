@@ -130,8 +130,12 @@ require_calendar_version() {
   }
   release_date=$(printf '20%s-%02d-%02d' "${(@)match[1,3]}")
   # BSD date normalises an impossible date instead of rejecting it.
-  [[ "$(date -j -f '%Y-%m-%d' "$release_date" '+%Y-%m-%d' 2>/dev/null)" == "$release_date" ]] || {
+  [[ "$(/bin/date -j -f '%Y-%m-%d' "$release_date" '+%Y-%m-%d' 2>/dev/null)" == "$release_date" ]] || {
     print -u2 "CFBundleVersion does not carry a valid date: $canonical_version"
+    exit 1
+  }
+  [[ "$canonical_version" == "$display_version" ]] || {
+    print -u2 "CFBundleShortVersionString $display_version and CFBundleVersion $canonical_version disagree"
     exit 1
   }
 }

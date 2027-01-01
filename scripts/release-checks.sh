@@ -65,10 +65,6 @@ step "swift test"
 
 step "version consistency"
 require_calendar_version
-[[ "$canonical_version" == "$display_version" ]] || {
-  print -u2 "CFBundleShortVersionString $display_version and CFBundleVersion $canonical_version disagree"
-  exit 1
-}
 extract_release_notes >/dev/null || exit 1
 print "$canonical_version is consistent"
 

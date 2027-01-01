@@ -10,12 +10,26 @@ bin_path=$(swift build -c release --show-bin-path)
 executable_path="$bin_path/Rusifikator"
 sparkle_framework_path="$bin_path/Sparkle.framework"
 info_plist_path="$repo_root/Sources/Rusifikator/Resources/Rusifikator-Info.plist"
-app_path="$repo_root/dist/Rusifikator.app"
-staging_root=$(mktemp -d "${TMPDIR:-/tmp}/rusifikator-package.XXXXXX")
+dist_dir="$repo_root/dist"
+app_path="$dist_dir/Rusifikator.app"
+install -d "$dist_dir"
+staging_root=$(mktemp -d "$dist_dir/.rusifikator-package.XXXXXX")
 staging_app="$staging_root/Rusifikator.app"
+backup_app=""
 
 cleanup() {
-  rm -rf "$staging_root"
+  local exit_status=$?
+  local restore_failed=0
+  if [[ -n "$backup_app" && ( -e "$backup_app" || -L "$backup_app" ) && ! -e "$app_path" && ! -L "$app_path" ]]; then
+    if ! mv "$backup_app" "$app_path"; then
+      restore_failed=1
+      print -u2 "Failed to restore previous bundle from $backup_app to $app_path"
+    fi
+  fi
+  if (( restore_failed == 0 )); then
+    rm -rf "$staging_root"
+  fi
+  exit "$exit_status"
 }
 trap cleanup EXIT
 
@@ -33,16 +47,20 @@ ditto "$sparkle_framework_path" "$staging_app/Contents/Frameworks/Sparkle.framew
 install -m 755 "$executable_path" "$staging_app/Contents/MacOS/Rusifikator"
 staged_sparkle="$staging_app/Contents/Frameworks/Sparkle.framework"
 app_architectures=$(lipo -archs "$staging_app/Contents/MacOS/Rusifikator")
-if [[ "$app_architectures" != *" "* ]]; then
+app_archs=(${=app_architectures})
+if (( ${#app_archs} == 1 )); then
+  target_arch=${app_archs[1]}
   while IFS= read -r -d '' binary; do
     binary_architectures=$(lipo -archs "$binary" 2>/dev/null) || continue
-    [[ "$binary_architectures" == *" "* ]] || continue
-    [[ "$binary_architectures" == *"$app_architectures"* ]] || {
-      print -u2 "No $app_architectures slice in $binary"
+    binary_archs=(${=binary_architectures})
+    (( ${#binary_archs} > 1 )) || continue
+    (( ${binary_archs[(Ie)$target_arch]} > 0 )) || {
+      print -u2 "No $target_arch slice in $binary"
       exit 1
     }
-    lipo "$binary" -thin "$app_architectures" -output "$binary.thin"
-    install -m 755 "$binary.thin" "$binary"
+    binary_mode=$(stat -f '%OLp' "$binary")
+    lipo "$binary" -thin "$target_arch" -output "$binary.thin"
+    install -m "$binary_mode" "$binary.thin" "$binary"
     rm -f "$binary.thin"
   done < <(find "$staged_sparkle" -type f -print0)
 fi
@@ -97,8 +115,11 @@ codesign "${outer_sign_flags[@]}" "$staging_app"
 codesign --verify --deep --strict --verbose=2 "$staging_app"
 RUSIFIKATOR_SMOKE_STATIC_ONLY=1 "$repo_root/scripts/smoke-test-app.sh" "$staging_app"
 
-install -d "$repo_root/dist"
-rm -rf "$app_path"
+if [[ -e "$app_path" || -L "$app_path" ]]; then
+  backup_app="$staging_root/Rusifikator.app.previous"
+  mv "$app_path" "$backup_app"
+fi
 mv "$staging_app" "$app_path"
+backup_app=""
 
 print "Packaged $app_path"

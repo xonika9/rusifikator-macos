@@ -1295,6 +1295,181 @@ with open({str(log_path)!r}, "a") as handle:
         self.assertIn("Sparkle helper is missing", result.stderr)
         self.assertIn("Autoupdate", result.stderr)
 
+    def test_package_app_replaces_bundle_safely_and_cleans_up_staging(self):
+        fake_bin = self.prepare_package_fixture()
+        write_executable(self.scripts / "smoke-test-app.sh", "#!/bin/sh\nexit 0\n")
+        dist = self.root / "dist"
+        app = dist / "Rusifikator.app"
+        app.mkdir(parents=True)
+        sentinel = app / "sentinel.txt"
+        sentinel.write_text("old bundle\n")
+        dist_resolved = str(dist.resolve())
+        app_resolved = str(app.resolve())
+
+        mv_log = self.root / "mv-calls.log"
+        write_executable(
+            fake_bin / "mv",
+            f'''#!/usr/bin/env python3
+import json, os, subprocess, sys
+args = sys.argv[1:]
+with open({str(mv_log)!r}, "a") as handle:
+    handle.write(json.dumps(args) + "\\n")
+mode = os.environ.get("FAIL_MV_MODE", "")
+if len(args) == 2:
+    src, dst = args
+    if mode == "replace" and ".rusifikator-package." in src and not src.endswith(".previous") and dst == {app_resolved!r}:
+        print("simulated replacement failure", file=sys.stderr)
+        sys.exit(1)
+    if mode == "backup" and src == {app_resolved!r} and ".rusifikator-package." in dst:
+        print("simulated backup failure", file=sys.stderr)
+        sys.exit(1)
+res = subprocess.run(["/bin/mv", *args])
+sys.exit(res.returncode)
+''',
+        )
+
+        import json
+        for mode in ("replace", "backup"):
+            with self.subTest(fail_mode=mode):
+                mv_log.unlink(missing_ok=True)
+                result = self.run_script(
+                    "package-app.sh",
+                    env=env_with_bin(fake_bin, FAIL_MV_MODE=mode),
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(sentinel.read_text(), "old bundle\n")
+                self.assertEqual(sorted(p.name for p in dist.iterdir()), ["Rusifikator.app"])
+                calls = [json.loads(line) for line in mv_log.read_text().splitlines()]
+                self.assertTrue(calls)
+                for src, dst in calls:
+                    if ".rusifikator-package." in src:
+                        self.assertTrue(src.startswith(dist_resolved + "/.rusifikator-package."))
+                    if ".rusifikator-package." in dst:
+                        self.assertTrue(dst.startswith(dist_resolved + "/.rusifikator-package."))
+
+        # Normal replacement succeeds and leaves no staging/backup directories behind.
+        result = self.run_script("package-app.sh", env=env_with_bin(fake_bin))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(sentinel.exists())
+        self.assertTrue((app / "Contents/MacOS/Rusifikator").is_file())
+        self.assertEqual(sorted(p.name for p in dist.iterdir()), ["Rusifikator.app"])
+
+    def test_package_app_rejects_substring_arch_match_when_thinning(self):
+        fake_bin = self.prepare_package_fixture()
+        write_executable(
+            fake_bin / "lipo",
+            '''#!/usr/bin/env python3
+import subprocess, sys
+args = sys.argv[1:]
+if len(args) == 2 and args[0] == "-archs":
+    target = args[1]
+    if target.endswith("/Contents/MacOS/Rusifikator"):
+        print("arm64")
+        sys.exit(0)
+    if target.endswith("/Versions/B/Sparkle"):
+        print("arm64e x86_64")
+        sys.exit(0)
+    sys.exit(1)
+res = subprocess.run(["/usr/bin/lipo", *args])
+sys.exit(res.returncode)
+''',
+        )
+        result = self.run_script("package-app.sh", env=env_with_bin(fake_bin))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No arm64 slice in", result.stderr)
+        self.assertIn("Sparkle", result.stderr)
+
+    def test_package_app_preserves_file_mode_when_thinning_sparkle(self):
+        import stat
+        fake_bin = self.prepare_package_fixture()
+        sparkle_bin = self.root / "fake-release-bin/Sparkle.framework/Versions/B/Sparkle"
+        fat_bin = self.root / "sparkle-fat"
+        subprocess.run(
+            [
+                "/usr/bin/lipo", "-create",
+                str(self.stub_binaries["arm64"]),
+                str(self.stub_binaries["x86_64"]),
+                "-output", str(fat_bin),
+            ],
+            check=True, capture_output=True, text=True, timeout=30,
+        )
+        shutil.copyfile(fat_bin, sparkle_bin)
+        sparkle_bin.chmod(0o751)
+
+        result = self.run_script("package-app.sh", env=env_with_bin(fake_bin))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        packaged_sparkle = self.root / "dist/Rusifikator.app/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"
+        archs = subprocess.run(
+            ["/usr/bin/lipo", "-archs", str(packaged_sparkle)],
+            check=True, capture_output=True, text=True, timeout=30,
+        ).stdout.strip()
+        self.assertEqual(archs, "arm64")
+        self.assertEqual(stat.S_IMODE(packaged_sparkle.stat().st_mode), 0o751)
+
+    def test_build_release_artifacts_cleans_up_temp_files_on_failure(self):
+        write_executable(
+            self.scripts / "make-dmg.sh",
+            '''#!/bin/zsh
+source "${0:A:h}/release-metadata.sh"
+print -r -- fixture-disk-image > "$dmg_path"
+''',
+        )
+        (self.root / "CHANGELOG.md").write_text("## 26.11.22.1 — 2026-11-22\n\nFixture notes.\n")
+        artifacts = self.root / "dist/release"
+        sparkle_notes = artifacts / "Rusifikator-26.11.22.1.md"
+        old_updates = artifacts / "old_updates"
+        notes_seen = self.root / "notes-seen.marker"
+
+        cases = (
+            ("exit-error", 1, "exit 1", "5"),
+            ("missing-appcast", 1, "exit 0", "5"),
+            ("timeout", 124, "sleep 30", "1"),
+        )
+        for label, expected_code, tail, timeout_seconds in cases:
+            with self.subTest(case=label):
+                notes_seen.unlink(missing_ok=True)
+                write_executable(
+                    self.tools / "generate_appcast",
+                    f'''#!/bin/zsh
+release_dir="${{@: -1}}"
+[[ -f "$release_dir/Rusifikator-26.11.22.1.md" ]] && print seen > "{notes_seen}"
+mkdir -p "$release_dir/old_updates"
+print stale > "$release_dir/old_updates/stale.dmg"
+{tail}
+''',
+                )
+                env = dict(os.environ, RUSIFIKATOR_KEYCHAIN_TIMEOUT_SECONDS=timeout_seconds)
+                result = self.run_script("build-release-artifacts.sh", env=env)
+                self.assertEqual(result.returncode, expected_code, result.stdout + result.stderr)
+                self.assertTrue(notes_seen.exists(), "generate_appcast should see sparkle notes while running")
+                self.assertFalse(sparkle_notes.exists())
+                self.assertFalse(old_updates.exists())
+
+    def test_build_and_verify_reject_mismatched_bundle_versions(self):
+        values = self.read_plist(self.info_plist)
+        values["CFBundleShortVersionString"] = "26.11.22"
+        values["CFBundleVersion"] = "26.11.22.1"
+        self.write_plist(self.info_plist, values)
+        (self.root / "CHANGELOG.md").write_text("## 26.11.22.1 — 2026-11-22\n\nFixture notes.\n")
+        write_executable(self.tools / "generate_appcast", "#!/bin/sh\nexit 0\n")
+        write_executable(self.scripts / "make-dmg.sh", "#!/bin/sh\nexit 0\n")
+
+        local = self.root / "dist/release"
+        self.make_artifacts(local)
+        (local / "RELEASE_NOTES.md").write_text("Fixture notes\n")
+        sentinel = local / "sentinel.txt"
+        sentinel.write_text("keep me\n")
+
+        build_result = self.run_script("build-release-artifacts.sh")
+        self.assertNotEqual(build_result.returncode, 0)
+        self.assertIn("disagree", build_result.stderr)
+        self.assertEqual(sentinel.read_text(), "keep me\n")
+
+        self.assert_verification_fails("disagree")
+        downloaded = self.make_artifacts(self.root / "downloaded-mismatch")
+        self.assert_verification_fails("disagree", downloaded)
+
 
 FAKE_APP_SCRIPT = r'''#!/usr/bin/env python3
 import fcntl
