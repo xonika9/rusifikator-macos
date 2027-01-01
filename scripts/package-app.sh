@@ -19,6 +19,7 @@ backup_app=""
 
 cleanup() {
   local exit_status=$?
+  trap '' INT TERM HUP
   local restore_failed=0
   if [[ -n "$backup_app" && ( -e "$backup_app" || -L "$backup_app" ) && ! -e "$app_path" && ! -L "$app_path" ]]; then
     if ! mv "$backup_app" "$app_path"; then
@@ -32,6 +33,9 @@ cleanup() {
   exit "$exit_status"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 [[ -x "$executable_path" ]] || {
   print -u2 "Release executable is missing: $executable_path"
@@ -58,7 +62,7 @@ if (( ${#app_archs} == 1 )); then
       print -u2 "No $target_arch slice in $binary"
       exit 1
     }
-    binary_mode=$(stat -f '%OLp' "$binary")
+    binary_mode=$(/usr/bin/stat -f '%OLp' "$binary")
     lipo "$binary" -thin "$target_arch" -output "$binary.thin"
     install -m "$binary_mode" "$binary.thin" "$binary"
     rm -f "$binary.thin"

@@ -1446,6 +1446,55 @@ print stale > "$release_dir/old_updates/stale.dmg"
                 self.assertFalse(sparkle_notes.exists())
                 self.assertFalse(old_updates.exists())
 
+    def test_build_release_artifacts_cleans_up_temp_files_on_signal(self):
+        write_executable(
+            self.scripts / "make-dmg.sh",
+            '''#!/bin/zsh
+source "${0:A:h}/release-metadata.sh"
+print -r -- fixture-disk-image > "$dmg_path"
+''',
+        )
+        (self.root / "CHANGELOG.md").write_text("## 26.11.22.1 — 2026-11-22\n\nFixture notes.\n")
+        artifacts = self.root / "dist/release"
+        sparkle_notes = artifacts / "Rusifikator-26.11.22.1.md"
+        old_updates = artifacts / "old_updates"
+        ready_marker = self.root / "appcast-ready.marker"
+
+        write_executable(
+            self.tools / "generate_appcast",
+            f'''#!/bin/zsh
+release_dir="${{@: -1}}"
+mkdir -p "$release_dir/old_updates"
+print stale > "$release_dir/old_updates/stale.dmg"
+print ready > "{ready_marker}"
+sleep 30
+''',
+        )
+        env = dict(os.environ, RUSIFIKATOR_KEYCHAIN_TIMEOUT_SECONDS="20")
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signal=sig.name):
+                ready_marker.unlink(missing_ok=True)
+                with subprocess.Popen(
+                    ["/bin/zsh", str(self.scripts / "build-release-artifacts.sh")],
+                    cwd=self.root,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    start_new_session=True,
+                ) as proc:
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline and not ready_marker.exists():
+                        time.sleep(0.05)
+                    self.assertTrue(ready_marker.exists(), "generate_appcast did not start")
+                    self.assertTrue(sparkle_notes.exists())
+                    self.assertTrue(old_updates.exists())
+                    os.killpg(proc.pid, sig)
+                    proc.wait(timeout=10)
+                    self.assertEqual(proc.returncode, 128 + sig)
+                self.assertFalse(sparkle_notes.exists())
+                self.assertFalse(old_updates.exists())
+
     def test_build_and_verify_reject_mismatched_bundle_versions(self):
         values = self.read_plist(self.info_plist)
         values["CFBundleShortVersionString"] = "26.11.22"

@@ -17,10 +17,14 @@ cleanup_temp_artifacts() {
 }
 cleanup() {
   local exit_status=$?
+  trap '' INT TERM HUP
   cleanup_temp_artifacts
   exit "$exit_status"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 "$release_repo_root/scripts/make-dmg.sh"
 
