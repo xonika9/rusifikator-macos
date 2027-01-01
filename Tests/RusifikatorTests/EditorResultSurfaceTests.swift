@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Synchronization
 import XCTest
 @testable import Rusifikator
 
@@ -1323,21 +1324,113 @@ private struct EditorSurfaceFixture {
     }
 }
 
+private final class CancellationFlag: Sendable {
+    private let cancelled = Mutex(false)
+
+    var isCancelled: Bool {
+        cancelled.withLock { $0 }
+    }
+
+    func cancel() {
+        cancelled.withLock { $0 = true }
+    }
+}
+
 private actor ResultSurfaceAPI: EditorAPIClient {
-    private var continuation: CheckedContinuation<String, any Error>?
-    private var deliver: (@Sendable (String) -> Void)?
+    private struct PendingRequest {
+        let continuation: CheckedContinuation<String, any Error>
+        let deliver: @Sendable (String) -> Void
+        let cancellation: CancellationFlag
+    }
+
+    private var pendingRequests: [UUID: PendingRequest] = [:]
+    private var activeRequestID: UUID?
+    private var requestWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private(set) var lastSource: String?
-    var isWaiting: Bool { continuation != nil }
+
+    var isWaiting: Bool {
+        guard let activeRequestID, let pending = pendingRequests[activeRequestID] else {
+            return false
+        }
+        return !pending.cancellation.isCancelled
+    }
+
     func clean(_ request: EditorRequest, onPreview: @escaping @Sendable (String) -> Void) async throws -> String {
         lastSource = request.source
-        deliver = onPreview
-        return try await withCheckedThrowingContinuation { continuation = $0 }
+        let requestID = UUID()
+        let cancellation = CancellationFlag()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled || cancellation.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                pendingRequests[requestID] = PendingRequest(
+                    continuation: continuation,
+                    deliver: onPreview,
+                    cancellation: cancellation
+                )
+                activeRequestID = requestID
+                let waiters = requestWaiters.values
+                requestWaiters.removeAll()
+                for waiter in waiters {
+                    waiter.resume(returning: true)
+                }
+            }
+        } onCancel: {
+            cancellation.cancel()
+            Task { await self.cancelRequest(requestID) }
+        }
     }
-    func preview(_ text: String) { deliver?(text) }
+
+    func waitForRequest(timeout: Duration = .seconds(3)) async -> Bool {
+        if isWaiting { return true }
+        return await waitWithTimeout(
+            timeout: timeout,
+            timeoutValue: false,
+            register: { id, continuation in
+                if self.isWaiting {
+                    continuation.resume(returning: true)
+                } else {
+                    self.requestWaiters[id] = continuation
+                }
+            },
+            cancel: { id in
+                await self.finishRequestWaiter(id, result: false)
+            }
+        )
+    }
+
+    private func finishRequestWaiter(_ id: UUID, result: Bool) {
+        requestWaiters.removeValue(forKey: id)?.resume(returning: result)
+    }
+
+    private func cancelRequest(_ id: UUID) {
+        guard let pending = pendingRequests.removeValue(forKey: id) else { return }
+        if activeRequestID == id {
+            activeRequestID = nil
+        }
+        pending.continuation.resume(throwing: CancellationError())
+    }
+
+    func preview(_ text: String) {
+        guard let activeRequestID,
+              let pending = pendingRequests[activeRequestID],
+              !pending.cancellation.isCancelled
+        else { return }
+        pending.deliver(text)
+    }
+
     func finish(_ text: String) {
-        continuation?.resume(returning: text)
-        continuation = nil
-        deliver = nil
+        guard let activeRequestID,
+              let pending = pendingRequests.removeValue(forKey: activeRequestID)
+        else { return }
+        self.activeRequestID = nil
+        if pending.cancellation.isCancelled {
+            pending.continuation.resume(throwing: CancellationError())
+        } else {
+            pending.continuation.resume(returning: text)
+        }
     }
 }
 
@@ -1351,26 +1444,85 @@ private actor ResultSurfaceCredentials: AsyncCredentialStoring {
     func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) async throws {}
     func deleteAPIKey(operation: CredentialWriteOperation) async throws {}
 }
+
 private actor ResultSurfaceSaveCredentials: AsyncCredentialStoring {
     private var write: CheckedContinuation<Void, any Error>?
+    private var writeWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+
     func apiKey(for providerURL: URL) async throws -> String? { nil }
+
     func saveAPIKey(_ apiKey: String, for providerURL: URL, operation: CredentialWriteOperation) async throws {
         operation.markStarted()
-        try await withCheckedThrowingContinuation { write = $0 }
+        try await withCheckedThrowingContinuation { continuation in
+            write = continuation
+            let waiters = writeWaiters.values
+            writeWaiters.removeAll()
+            for waiter in waiters {
+                waiter.resume(returning: true)
+            }
+        }
     }
+
     func deleteAPIKey(operation: CredentialWriteOperation) async throws {}
-    func waitForWrite() async {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while write == nil && ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(1))
-        }
-        if write == nil {
-            XCTFail("Expected a pending credential write")
+
+    func waitForWrite(
+        timeout: Duration = .seconds(2),
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        if write != nil { return }
+        let reached = await waitWithTimeout(
+            timeout: timeout,
+            timeoutValue: false,
+            register: { id, continuation in
+                if self.write != nil {
+                    continuation.resume(returning: true)
+                } else {
+                    self.writeWaiters[id] = continuation
+                }
+            },
+            cancel: { id in
+                await self.finishWriteWaiter(id, result: false)
+            }
+        )
+        if !reached {
+            XCTFail("Expected a pending credential write", file: file, line: line)
         }
     }
+
+    private func finishWriteWaiter(_ id: UUID, result: Bool) {
+        writeWaiters.removeValue(forKey: id)?.resume(returning: result)
+    }
+
     func finishWrite() {
         write?.resume()
         write = nil
+    }
+}
+
+private func waitWithTimeout<Value: Sendable>(
+    timeout: Duration = .seconds(2),
+    timeoutValue: Value,
+    isolation: isolated (any Actor)? = #isolation,
+    register: (UUID, CheckedContinuation<Value, Never>) -> Void,
+    cancel: @escaping @Sendable (UUID) async -> Void
+) async -> Value {
+    let id = UUID()
+    let timeoutTask = Task {
+        try await Task.sleep(for: timeout)
+        await cancel(id)
+    }
+    defer { timeoutTask.cancel() }
+    return await withTaskCancellationHandler {
+        await withCheckedContinuation { continuation in
+            if Task.isCancelled {
+                continuation.resume(returning: timeoutValue)
+            } else {
+                register(id, continuation)
+            }
+        }
+    } onCancel: {
+        Task { await cancel(id) }
     }
 }
 
@@ -1380,11 +1532,7 @@ extension EditorResultSurfaceTests {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while !(await api.isWaiting) && ContinuousClock.now < deadline {
-            await Task.yield()
-        }
-        let waiting = await api.isWaiting
+        let waiting = await api.waitForRequest(timeout: .seconds(3))
         XCTAssertTrue(waiting, file: file, line: line)
     }
 }
