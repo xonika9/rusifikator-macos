@@ -646,11 +646,237 @@ final class EditorResultSurfaceTests: XCTestCase {
 
         XCTAssertNil(textView.delegate)
         XCTAssertNil(textView.onBecomeFirstResponder)
+        XCTAssertNil(textView.onResignFirstResponder)
         XCTAssertNil(container.onWindowChange)
 
         undoManager.undo()
         try await waitUntil(in: host) { undoManager.groupingLevel == 0 }
         XCTAssertEqual(model.text, tallText, "Dismantled editor must stop observing window UndoManager notifications")
+    }
+
+    func testResigningFirstResponderWithoutEditingSyncsFocusAndPreventsFocusStealing() async throws {
+        _ = NSApplication.shared
+        let model = FocusTransferProbeModel(
+            source: "Исходный текст",
+            result: "Готовый очищенный текст"
+        )
+        let host = NSHostingView(rootView: FocusTransferProbeView(model: model))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 320),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        defer {
+            window.contentView = nil
+        }
+        host.layoutSubtreeIfNeeded()
+
+        let sourceTextView = try XCTUnwrap(
+            textViews(in: host).first { $0.isEditable } as? AccessoryAwareTextView
+        )
+        let resultTextView = try XCTUnwrap(
+            textViews(in: host).first { !$0.isEditable } as? AccessoryAwareTextView
+        )
+        XCTAssertNotNil(sourceTextView.onResignFirstResponder)
+
+        // Focus the editable field via SwiftUI state without editing any text.
+        model.isFocused = true
+        try await waitUntil(in: host) { window.firstResponder === sourceTextView }
+        XCTAssertTrue(model.isFocused)
+
+        // Move first responder to the result surface and select a substring.
+        XCTAssertTrue(window.makeFirstResponder(resultTextView))
+        let selection = NSRange(location: 0, length: 7)
+        resultTextView.setSelectedRange(selection)
+        XCTAssertTrue(window.firstResponder === resultTextView)
+
+        // Even a synchronous SwiftUI update before the async MainActor turn
+        // must not steal focus back to the editable field.
+        model.renderTick += 1
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(
+            window.firstResponder === resultTextView,
+            "Synchronous SwiftUI update right after resign must not steal focus back"
+        )
+
+        // The binding must sync to false even though no text was edited.
+        try await waitUntil(in: host) { !model.isFocused }
+        XCTAssertFalse(model.isFocused)
+
+        // Subsequent SwiftUI re-renders must keep focus and selection on the result surface.
+        model.renderTick += 1
+        host.layoutSubtreeIfNeeded()
+        XCTAssertFalse(model.isFocused)
+        XCTAssertTrue(
+            window.firstResponder === resultTextView,
+            "SwiftUI re-render must not steal focus back from result surface"
+        )
+        XCTAssertEqual(
+            resultTextView.selectedRange(),
+            selection,
+            "SwiftUI re-render must preserve result text selection"
+        )
+
+        // Refocusing the editable field via AppKit or SwiftUI must still work afterward.
+        XCTAssertTrue(window.makeFirstResponder(sourceTextView))
+        try await waitUntil(in: host) { model.isFocused }
+        XCTAssertTrue(window.firstResponder === sourceTextView)
+
+        XCTAssertTrue(window.makeFirstResponder(resultTextView))
+        try await waitUntil(in: host) { !model.isFocused }
+        XCTAssertTrue(window.firstResponder === resultTextView)
+
+        model.isFocused = true
+        try await waitUntil(in: host) { window.firstResponder === sourceTextView }
+        XCTAssertTrue(model.isFocused)
+    }
+
+    func testEditorResultFocusAndSelectionSurviveCopyConfirmationWithoutEditingSource() async throws {
+        let api = ResultSurfaceAPI()
+        let credentials = ResultSurfaceCredentials()
+        let clipboard = RecordingClipboard()
+        let surface = try await makeEditorSurface(
+            api: api,
+            credentials: credentials,
+            clipboard: clipboard
+        )
+        defer {
+            surface.tearDown()
+            Task { await api.finish("") }
+        }
+        let editor = surface.editor
+        let host = surface.host
+        let window = surface.window
+        let history = surface.history
+        host.layoutSubtreeIfNeeded()
+
+        let sourceTextView = try XCTUnwrap(textViews(in: host).first { $0.isEditable })
+        XCTAssertTrue(window.makeFirstResponder(sourceTextView))
+        // Let handleBecomeFirstResponder() sync sourceIsFocused = true without editing.
+        try await Task.sleep(for: .milliseconds(20))
+        host.layoutSubtreeIfNeeded()
+
+        let cleanedResult = "Готовый очищенный текст для копирования."
+        editor.source = "Исходная расшифровка"
+        editor.submit(baseURL: URL(string: "https://fixture.invalid")!, model: "fixture")
+        await waitForRequest(api)
+        await api.finish(cleanedResult)
+        try await waitUntil(in: host) {
+            editor.state == .success
+                && sourceTextView.isEditable
+                && self.textViews(in: host).contains { $0.string == cleanedResult && $0.isSelectable }
+        }
+        let resultTextView = try XCTUnwrap(textViews(in: host).first { $0.string == cleanedResult })
+
+        // Source regains focus while sourceIsFocused is still true (no user typing happened).
+        try await waitUntil(in: host) { window.firstResponder === sourceTextView }
+
+        // User clicks into resultSurface to select part of the cleaned text.
+        XCTAssertTrue(window.makeFirstResponder(resultTextView))
+        let selection = NSRange(location: 0, length: 7)
+        resultTextView.setSelectedRange(selection)
+        XCTAssertTrue(window.firstResponder === resultTextView)
+
+        // Allow MainActor focus sync to settle, then trigger an EditorView re-render via copyResult().
+        try await Task.sleep(for: .milliseconds(20))
+        editor.copyResult()
+        try await waitUntil(in: host) { editor.copiedConfirmationVisible }
+        host.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(
+            window.firstResponder === resultTextView,
+            "EditorView re-render on copy confirmation must not steal focus back to sourceEditor"
+        )
+        XCTAssertEqual(
+            resultTextView.selectedRange(),
+            selection,
+            "EditorView re-render must not wipe user selection in resultSurface"
+        )
+        await history.flushPendingPersistence()
+    }
+
+    func testAccessoryAwareTextViewNotifiesResignFirstResponderIndependentlyOfDelegate() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 160),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 160))
+        let source = AccessoryAwareTextView(frame: NSRect(x: 0, y: 0, width: 160, height: 160))
+        let other = AccessoryAwareTextView(frame: NSRect(x: 160, y: 0, width: 160, height: 160))
+        other.isEditable = false
+        other.isSelectable = true
+        root.addSubview(source)
+        root.addSubview(other)
+        window.contentView = root
+        defer {
+            window.contentView = nil
+        }
+
+        // No delegate attached, so NSTextDelegate.textDidEndEditing cannot fire.
+        XCTAssertNil(source.delegate)
+        var resignCount = 0
+        source.onResignFirstResponder = {
+            resignCount += 1
+        }
+
+        XCTAssertTrue(window.makeFirstResponder(source))
+        XCTAssertEqual(resignCount, 0)
+        XCTAssertTrue(window.makeFirstResponder(other))
+        XCTAssertEqual(resignCount, 1)
+    }
+
+    func testDismantleClearsOnResignFirstResponderWithoutRetainCyclesOrLateMutations() async throws {
+        _ = NSApplication.shared
+        let model = FocusDismantleProbeModel(text: "Текст", isMounted: true)
+        let host = NSHostingView(rootView: FocusDismantleProbeView(model: model))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 200),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        defer {
+            window.contentView = nil
+        }
+        host.layoutSubtreeIfNeeded()
+
+        let container = try XCTUnwrap(textContainers(in: host).first)
+        let textView = container.textView
+        weak let weakCoordinator: AnyObject? = textView.delegate as AnyObject?
+        XCTAssertNotNil(weakCoordinator)
+        XCTAssertNotNil(textView.onResignFirstResponder)
+
+        model.isFocused = true
+        try await waitUntil(in: host) { window.firstResponder === textView }
+        XCTAssertTrue(model.isFocused)
+
+        // Trigger a resign (which schedules an async MainActor focus sync) and
+        // immediately dismantle the view before that Task runs.
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        model.isMounted = false
+        try await waitUntil(in: host) { self.textContainers(in: host).isEmpty }
+
+        XCTAssertNil(textView.delegate)
+        XCTAssertNil(textView.onBecomeFirstResponder)
+        XCTAssertNil(textView.onResignFirstResponder)
+        XCTAssertNil(container.onWindowChange)
+
+        // Let any queued MainActor tasks flush and confirm no late state mutation occurred.
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertTrue(
+            model.isFocused,
+            "Dismantled view must cancel pending resign sync and avoid late focus mutations"
+        )
+        XCTAssertNil(
+            weakCoordinator,
+            "Dismantled view must not retain Coordinator via focus callbacks"
+        )
     }
 
     func testNonEditableResultUpdatesPreserveSourceEditorUndoHistory() async throws {
@@ -1225,6 +1451,68 @@ private struct EditableProbeView: View {
         if model.isMounted {
             AlignedTextView(
                 text: $model.text,
+                placeholder: "Подсказка",
+                isEditable: true
+            )
+        } else {
+            Color.clear
+        }
+    }
+}
+
+@MainActor
+private final class FocusTransferProbeModel: ObservableObject {
+    @Published var source: String
+    @Published var result: String
+    @Published var isFocused = false
+    @Published var renderTick = 0
+
+    init(source: String, result: String) {
+        self.source = source
+        self.result = result
+    }
+}
+
+private struct FocusTransferProbeView: View {
+    @ObservedObject var model: FocusTransferProbeModel
+
+    var body: some View {
+        VStack(spacing: 8) {
+            AlignedTextView(
+                text: $model.source,
+                isFocused: $model.isFocused,
+                isEditable: true
+            )
+            AlignedTextView(
+                text: .constant(model.result),
+                isEditable: false,
+                isSelectable: true
+            )
+            Text("\(model.renderTick)")
+        }
+    }
+}
+
+@MainActor
+private final class FocusDismantleProbeModel: ObservableObject {
+    @Published var text: String
+    @Published var isMounted: Bool
+    @Published var isFocused = false
+
+    init(text: String, isMounted: Bool) {
+        self.text = text
+        self.isMounted = isMounted
+    }
+}
+
+private struct FocusDismantleProbeView: View {
+    @ObservedObject var model: FocusDismantleProbeModel
+
+    var body: some View {
+        if model.isMounted {
+            AlignedTextView(
+                text: $model.text,
+                isFocused: $model.isFocused,
                 placeholder: "Подсказка",
                 isEditable: true
             )

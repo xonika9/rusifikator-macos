@@ -52,6 +52,9 @@ struct AlignedTextView: NSViewRepresentable {
         container.textView.onBecomeFirstResponder = { [weak coordinator] in
             coordinator?.handleBecomeFirstResponder()
         }
+        container.textView.onResignFirstResponder = { [weak coordinator] in
+            coordinator?.handleResignFirstResponder()
+        }
         container.onWindowChange = { [weak coordinator] in
             coordinator?.updateUndoObservation()
         }
@@ -66,8 +69,9 @@ struct AlignedTextView: NSViewRepresentable {
     static func dismantleNSView(_ container: AlignedTextContainer, coordinator: Coordinator) {
         container.onWindowChange = nil
         container.textView.onBecomeFirstResponder = nil
+        container.textView.onResignFirstResponder = nil
         container.textView.delegate = nil
-        coordinator.stopObservingUndo()
+        coordinator.dismantle()
     }
 
     func updateNSView(_ container: AlignedTextContainer, context: Context) {
@@ -120,10 +124,13 @@ struct AlignedTextView: NSViewRepresentable {
             }
         }
 
+        if !isFocused {
+            context.coordinator.clearPendingResign()
+        }
         guard isEditable, let window = container.window else {
             return
         }
-        if isFocused, window.firstResponder !== container.textView {
+        if isFocused, !context.coordinator.hasPendingResign, window.firstResponder !== container.textView {
             window.makeFirstResponder(container.textView)
         }
     }
@@ -182,6 +189,12 @@ struct AlignedTextView: NSViewRepresentable {
         weak var placeholderLabel: NSTextField?
         weak var container: AlignedTextContainer?
         private weak var observedUndoManager: UndoManager?
+        private var resignGeneration: UInt64 = 0
+        private var pendingResignGeneration: UInt64?
+
+        var hasPendingResign: Bool {
+            pendingResignGeneration != nil
+        }
 
         init(text: Binding<String>, isFocused: Binding<Bool>) {
             self.text = text
@@ -264,7 +277,19 @@ struct AlignedTextView: NSViewRepresentable {
             container?.layOutWholeText()
         }
 
+        func clearPendingResign() {
+            pendingResignGeneration = nil
+        }
+
+        func dismantle() {
+            pendingResignGeneration = nil
+            container = nil
+            placeholderLabel = nil
+            stopObservingUndo()
+        }
+
         func handleBecomeFirstResponder() {
+            pendingResignGeneration = nil
             updateUndoObservation()
             guard !isFocused.wrappedValue else {
                 return
@@ -279,12 +304,35 @@ struct AlignedTextView: NSViewRepresentable {
             }
         }
 
+        func handleResignFirstResponder() {
+            guard isFocused.wrappedValue, pendingResignGeneration == nil else {
+                return
+            }
+            resignGeneration &+= 1
+            let generation = resignGeneration
+            pendingResignGeneration = generation
+            Task { @MainActor [weak self] in
+                guard let self, self.pendingResignGeneration == generation else {
+                    return
+                }
+                self.pendingResignGeneration = nil
+                guard let textView = self.container?.textView,
+                      textView.window?.firstResponder !== textView else {
+                    return
+                }
+                self.isFocused.wrappedValue = false
+            }
+        }
+
         func textDidBeginEditing(_ notification: Notification) {
-            isFocused.wrappedValue = true
+            pendingResignGeneration = nil
+            if !isFocused.wrappedValue {
+                isFocused.wrappedValue = true
+            }
         }
 
         func textDidEndEditing(_ notification: Notification) {
-            isFocused.wrappedValue = false
+            handleResignFirstResponder()
         }
     }
 }
@@ -477,6 +525,7 @@ final class AccessoryCursorView: NSView {
 final class AccessoryAwareTextView: NSTextView {
     weak var accessoryHost: AlignedTextContainer?
     var onBecomeFirstResponder: (() -> Void)?
+    var onResignFirstResponder: (() -> Void)?
 
     override var acceptsFirstResponder: Bool {
         (isEditable || isSelectable) && super.acceptsFirstResponder
@@ -489,6 +538,14 @@ final class AccessoryAwareTextView: NSTextView {
             onBecomeFirstResponder?()
         }
         return became
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            onResignFirstResponder?()
+        }
+        return resigned
     }
 
     override func copy(_ sender: Any?) {
