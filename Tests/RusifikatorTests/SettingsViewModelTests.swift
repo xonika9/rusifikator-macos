@@ -364,6 +364,85 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(storedKey, "brand-new-secret")
     }
 
+    func testSelectAllAndIncrementalTypingAfterProviderURLChangeRebindsOrigin() async throws {
+        let store = SettingsStore(defaults: defaults)
+        let credentials = MemoryCredentialStore()
+        let checker = RecordingConnectionChecker()
+        try await credentials.saveAPIKey(
+            "sk-old-secret",
+            for: URL(string: SettingsStore.defaultProviderURLString)!
+        )
+        let model = await loaded(makeModel(store: store, credentials: credentials, connectionChecker: checker))
+
+        model.draftProviderURL = "https://other.example/v1"
+        let newKey = "sk-new-secret"
+        var typed = ""
+        for character in newKey {
+            typed.append(character)
+            model.draftAPIKey = typed
+        }
+
+        model.checkConnection()
+        guard await waitForConnectionState(.success, model: model) else { return }
+        let call = await checker.recordedCall()
+        XCTAssertEqual(call?.url.absoluteString, "https://other.example/v1")
+        XCTAssertEqual(call?.apiKey, newKey)
+
+        let saved = await model.save()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(store.providerURLString, "https://other.example/v1")
+        let storedKey = try await credentials.apiKey(for: URL(string: "https://other.example/v1")!)
+        XCTAssertEqual(storedKey, newKey)
+    }
+
+    func testSingleCharacterEditsKeepCarriedKeyBoundToOriginalOrigin() async throws {
+        let cases: [(name: String, initial: String, edits: [String])] = [
+            ("two-char key trailing delete", "ab", ["a"]),
+            ("two-char key leading delete", "ab", ["b"]),
+            ("three-char key stepwise delete", "abc", ["ab", "a"]),
+            ("append one char", "original-secret", ["original-secretx"]),
+            ("prepend one char", "original-secret", ["xoriginal-secret"]),
+            ("delete last char", "original-secret", ["original-secre"]),
+            ("delete first char", "original-secret", ["riginal-secret"])
+        ]
+
+        for testCase in cases {
+            let (defaults, suiteName) = makeDefaults()
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let store = SettingsStore(defaults: defaults)
+            let credentials = MemoryCredentialStore()
+            let checker = RecordingConnectionChecker()
+            try await credentials.saveAPIKey(
+                testCase.initial,
+                for: URL(string: SettingsStore.defaultProviderURLString)!
+            )
+            let model = await loaded(makeModel(store: store, credentials: credentials, connectionChecker: checker))
+
+            model.draftProviderURL = "https://other.example/v1"
+            for edit in testCase.edits {
+                model.draftAPIKey = edit
+            }
+
+            model.checkConnection()
+            XCTAssertEqual(
+                model.connectionState,
+                .failure(CredentialStoreError.providerOriginMismatch.localizedDescription),
+                testCase.name
+            )
+            let call = await checker.recordedCall()
+            XCTAssertNil(call, testCase.name)
+
+            let saved = await model.save()
+            XCTAssertFalse(saved, testCase.name)
+            XCTAssertEqual(
+                model.saveState,
+                .failure(CredentialStoreError.providerOriginMismatch.localizedDescription),
+                testCase.name
+            )
+            XCTAssertEqual(store.providerURLString, SettingsStore.defaultProviderURLString, testCase.name)
+        }
+    }
+
     func testSaveRejectsKeyBoundToDifferentProviderOrigin() async {
         let store = SettingsStore(defaults: defaults)
         let model = await loaded(makeModel(store: store))
@@ -1203,6 +1282,87 @@ final class SettingsViewModelTests: XCTestCase {
         let call = await checker.recordedCall()
         XCTAssertEqual(call?.url.absoluteString, SettingsStore.defaultProviderURLString)
         XCTAssertEqual(call?.apiKey, "loaded-secret")
+    }
+
+    func testCheckConnectionWaitingOnFailedKeychainLoadPreservesLoadError() async {
+        let credentials = ControlledSettingsCredentials()
+        let checker = RecordingConnectionChecker()
+        let model = makeModel(credentials: credentials, connectionChecker: checker)
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
+
+        model.checkConnection()
+        XCTAssertEqual(model.connectionState, .checking)
+        XCTAssertFalse(model.canCheckConnection)
+
+        let error = CredentialStoreError.keychainFailure(-25293)
+        await credentials.failRead(0, with: error)
+        await model.waitForInitialLoad()
+        guard await waitForConnectionState(.idle, model: model) else { return }
+
+        XCTAssertTrue(model.canCheckConnection)
+        XCTAssertEqual(model.loadMessage, error.localizedDescription)
+        XCTAssertEqual(
+            model.feedback,
+            SettingsViewModel.Feedback(text: error.localizedDescription, isError: true)
+        )
+        let call = await checker.recordedCall()
+        XCTAssertNil(call)
+    }
+
+    func testCheckConnectionWaitingOnOriginMismatchDiscardLoadPreservesLoadError() async {
+        let credentials = ControlledSettingsCredentials()
+        let checker = RecordingConnectionChecker()
+        let model = makeModel(credentials: credentials, connectionChecker: checker)
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
+        await credentials.finishRead(0, key: "stored-secret")
+        await model.waitForInitialLoad()
+
+        model.discardDraftChanges()
+        guard await credentials.waitForReads(2) else { return }
+        XCTAssertEqual(model.draftAPIKey, "")
+
+        model.checkConnection()
+        XCTAssertEqual(model.connectionState, .checking)
+
+        let error = CredentialStoreError.providerOriginMismatch
+        await credentials.failRead(1, with: error)
+        await model.waitForInitialLoad()
+        guard await waitForConnectionState(.idle, model: model) else { return }
+
+        XCTAssertTrue(model.canCheckConnection)
+        XCTAssertEqual(model.loadMessage, error.localizedDescription)
+        XCTAssertEqual(
+            model.feedback,
+            SettingsViewModel.Feedback(text: error.localizedDescription, isError: true)
+        )
+        let call = await checker.recordedCall()
+        XCTAssertNil(call)
+    }
+
+    func testTypingKeyDuringInFlightLoadAllowsImmediateConnectionCheck() async {
+        let credentials = ControlledSettingsCredentials()
+        let checker = RecordingConnectionChecker()
+        let model = makeModel(credentials: credentials, connectionChecker: checker)
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
+
+        model.checkConnection()
+        XCTAssertEqual(model.connectionState, .checking)
+
+        model.draftAPIKey = "typed-secret"
+        XCTAssertEqual(model.connectionState, .idle)
+
+        model.checkConnection()
+        guard await waitForConnectionState(.success, model: model) else { return }
+        let call = await checker.recordedCall()
+        XCTAssertEqual(call?.apiKey, "typed-secret")
+
+        await credentials.failRead(0, with: CredentialStoreError.keychainFailure(-25293))
+        await model.waitForInitialLoad()
+        XCTAssertEqual(model.draftAPIKey, "typed-secret")
+        XCTAssertEqual(model.connectionState, .success)
     }
 
     func testDraftChangeWhileWaitingForLoadCancelsConnectionCheck() async {

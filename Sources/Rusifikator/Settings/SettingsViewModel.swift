@@ -276,6 +276,12 @@ final class SettingsViewModel {
                     self.connectionState = .idle
                     return
                 }
+                guard self.loadMessage == nil
+                    || !self.draftAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                else {
+                    self.connectionState = .idle
+                    return
+                }
                 self.startConnectionCheck()
             }
             return
@@ -559,9 +565,12 @@ final class SettingsViewModel {
             return
         }
         let trimmedPrevious = previousKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isSingleCharacterReplacement = trimmedCurrent.count == 1
+            && trimmedPrevious.count > 2
         let isWholesaleReplacement = !trimmedPrevious.isEmpty
-            && !trimmedCurrent.contains(trimmedPrevious)
-            && !trimmedPrevious.contains(trimmedCurrent)
+            && (isSingleCharacterReplacement
+                || (!trimmedCurrent.contains(trimmedPrevious)
+                    && !trimmedPrevious.contains(trimmedCurrent)))
         guard trimmedPrevious.isEmpty
                 || draftAPIKeyOrigin == nil
                 || isWholesaleReplacement
