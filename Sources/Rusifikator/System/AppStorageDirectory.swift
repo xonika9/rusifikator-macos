@@ -17,7 +17,7 @@ enum AppStorageDirectory {
     }
 
     /// Validates a `RUSIFIKATOR_DATA_DIR` override: it must be an absolute,
-    /// non-root, NUL-free path.
+    /// non-root, NUL-free path that does not resolve to the filesystem root.
     static func validatedOverrideDirectoryURL(from rawValue: String?) -> URL? {
         guard let rawValue, !rawValue.isEmpty, rawValue.hasPrefix("/") else {
             return nil
@@ -25,8 +25,17 @@ enum AppStorageDirectory {
         guard !rawValue.unicodeScalars.contains("\0") else {
             return nil
         }
-        let standardized = URL(fileURLWithPath: rawValue, isDirectory: true).standardizedFileURL
+        let rawURL = URL(fileURLWithPath: rawValue, isDirectory: true)
+        let standardized = rawURL.standardizedFileURL
         guard standardized.path != "/", standardized.path.hasPrefix("/") else {
+            return nil
+        }
+        let resolvedStandardized = standardized.resolvingSymlinksInPath()
+        guard resolvedStandardized.path != "/", resolvedStandardized.path.hasPrefix("/") else {
+            return nil
+        }
+        let resolvedRaw = rawURL.resolvingSymlinksInPath().standardizedFileURL
+        guard resolvedRaw.path != "/", resolvedRaw.path.hasPrefix("/") else {
             return nil
         }
         return standardized

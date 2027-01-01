@@ -36,14 +36,17 @@ final class InstanceLock {
             return true
         }
 
+        let directoryURL = url.deletingLastPathComponent()
         do {
             try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(),
-                withIntermediateDirectories: true
+                at: directoryURL,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
             )
         } catch {
             throw Failure.unavailableLockFile
         }
+        Self.tightenExistingDirectoryPermissionsIfOwned(at: directoryURL)
 
         let opened = open(
             url.path,
@@ -51,6 +54,13 @@ final class InstanceLock {
             0o600
         )
         guard opened >= 0 else {
+            throw Failure.unavailableLockFile
+        }
+
+        var fileStat = stat()
+        guard fstat(opened, &fileStat) == 0,
+              (fileStat.st_mode & S_IFMT) == S_IFREG else {
+            close(opened)
             throw Failure.unavailableLockFile
         }
 
@@ -68,8 +78,32 @@ final class InstanceLock {
             return false
         }
 
+        _ = fchmod(opened, 0o600)
         descriptor = opened
         return true
+    }
+
+    private static func tightenExistingDirectoryPermissionsIfOwned(at directoryURL: URL) {
+        let directoryDescriptor = open(
+            directoryURL.path,
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        )
+        guard directoryDescriptor >= 0 else {
+            return
+        }
+        defer {
+            close(directoryDescriptor)
+        }
+
+        var directoryStat = stat()
+        guard fstat(directoryDescriptor, &directoryStat) == 0,
+              (directoryStat.st_mode & S_IFMT) == S_IFDIR,
+              directoryStat.st_uid == geteuid(),
+              (directoryStat.st_mode & S_ISVTX) == 0,
+              (directoryStat.st_mode & 0o777) != 0o700 else {
+            return
+        }
+        _ = fchmod(directoryDescriptor, 0o700)
     }
 
     func release() {

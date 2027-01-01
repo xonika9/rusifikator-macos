@@ -158,6 +158,77 @@ final class InstanceLockTests: XCTestCase {
         XCTAssertFalse(lock.isHeld)
     }
 
+    func testAcquireCreatesLockDirectoryWithOwnerOnlyPermissions() throws {
+        let lock = InstanceLock(url: lockURL)
+        XCTAssertTrue(try lock.acquire())
+        defer { lock.release() }
+
+        XCTAssertEqual(try posixPermissions(of: directory), 0o700)
+        XCTAssertEqual(try posixPermissions(of: lockURL), 0o600)
+    }
+
+    func testAcquireTightensExistingLockDirectoryPermissions() throws {
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: directory.path
+        )
+        XCTAssertEqual(try posixPermissions(of: directory), 0o755)
+
+        let lock = InstanceLock(url: lockURL)
+        XCTAssertTrue(try lock.acquire())
+        defer { lock.release() }
+
+        XCTAssertEqual(try posixPermissions(of: directory), 0o700)
+    }
+
+    func testAcquireTightensExistingLockFilePermissions() throws {
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        XCTAssertTrue(FileManager.default.createFile(atPath: lockURL.path, contents: Data()))
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o644],
+            ofItemAtPath: lockURL.path
+        )
+        XCTAssertEqual(try posixPermissions(of: lockURL), 0o644)
+
+        let lock = InstanceLock(url: lockURL)
+        XCTAssertTrue(try lock.acquire())
+        defer { lock.release() }
+
+        XCTAssertEqual(try posixPermissions(of: lockURL), 0o600)
+    }
+
+    func testNonRegularLockFileIsRejected() throws {
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        XCTAssertEqual(mkfifo(lockURL.path, 0o644), 0)
+
+        let lock = InstanceLock(url: lockURL)
+        XCTAssertThrowsError(try lock.acquire()) { error in
+            XCTAssertEqual(
+                error as? InstanceLock.Failure,
+                .unavailableLockFile
+            )
+        }
+        XCTAssertFalse(lock.isHeld)
+        XCTAssertEqual(try posixPermissions(of: lockURL), 0o644)
+    }
+
+    private func posixPermissions(of url: URL) throws -> Int {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        return try XCTUnwrap(attributes[.posixPermissions] as? Int)
+    }
+
     func testAbnormalTerminationLeavesNoStaleClaim() throws {
         var crashed: InstanceLock? = InstanceLock(url: lockURL)
         XCTAssertTrue(try XCTUnwrap(crashed).acquire())
@@ -389,6 +460,58 @@ final class AppStorageDirectoryTests: XCTestCase {
                 ),
                 Notification.Name("dev.gotacat.Rusifikator.activateRunningInstance"),
                 "Expected default activation channel for \(invalid.debugDescription)"
+            )
+        }
+    }
+
+    func testSymlinkToRootIsRejectedAndFallsBackToDefault() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rusifikator-root-link-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: tempDir,
+            withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let rootLink = tempDir.appendingPathComponent("to-root")
+        try FileManager.default.createSymbolicLink(
+            atPath: rootLink.path,
+            withDestinationPath: "/"
+        )
+
+        let defaultURL = AppStorageDirectory.defaultURL()
+        let invalidPaths = [
+            rootLink.path,
+            rootLink.path + "/",
+            rootLink.path + "/.."
+        ]
+
+        for invalid in invalidPaths {
+            XCTAssertNil(
+                AppStorageDirectory.validatedOverrideDirectoryURL(from: invalid),
+                "Expected rejection for symlink to root: \(invalid)"
+            )
+            let env = [AppStorageDirectory.dataDirectoryEnvironmentKey: invalid]
+            XCTAssertEqual(
+                AppStorageDirectory.url(environment: env),
+                defaultURL,
+                "Expected default fallback for symlink to root: \(invalid)"
+            )
+            XCTAssertEqual(
+                InstanceIdentity.lockURL(
+                    bundleIdentifier: "dev.gotacat.Rusifikator",
+                    environment: env
+                ),
+                defaultURL.appendingPathComponent("dev.gotacat.Rusifikator.instance.lock"),
+                "Expected default lock URL for symlink to root: \(invalid)"
+            )
+            XCTAssertEqual(
+                InstanceIdentity.activationNotificationName(
+                    bundleIdentifier: "dev.gotacat.Rusifikator",
+                    environment: env
+                ),
+                Notification.Name("dev.gotacat.Rusifikator.activateRunningInstance"),
+                "Expected default activation channel for symlink to root: \(invalid)"
             )
         }
     }
