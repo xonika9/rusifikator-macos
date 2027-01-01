@@ -72,7 +72,9 @@ final class AsyncCredentialStoreTests: XCTestCase {
         var started = false
         var finished = false
         let flush = Task { started = true; await owner.flushStartedWrites(); finished = true }
-        while !started { await Task.yield() }
+        let flushStarted = await waitUntil { started }
+        XCTAssertTrue(flushStarted, "Timed out waiting for flush task to start")
+        await allowLateResultsToArrive()
         XCTAssertFalse(finished)
         gate.release()
         try await write.value

@@ -242,11 +242,15 @@ final class HistoryStoreTests: XCTestCase {
         await persistence.waitForPersistCallCount(1)
 
         let flushCompleted = expectation(description: "Flush completed")
+        var flushStarted = false
         let flushTask = Task {
+            flushStarted = true
             await store.flushPendingPersistence()
             flushCompleted.fulfill()
         }
-        await Task.yield()
+        let flushDidStart = await waitUntil { flushStarted }
+        XCTAssertTrue(flushDidStart, "Timed out waiting for flush task to start")
+        await allowLateResultsToArrive()
 
         store.record(source: "Второй", result: "Результат")
         await persistence.waitForPersistCallCount(2)
@@ -384,10 +388,14 @@ final class HistoryStoreTests: XCTestCase {
         )
         await persistence.waitForPersistCallCount(2)
 
+        var secondClearStarted = false
         let secondClear = Task {
+            secondClearStarted = true
             try await store.clear()
         }
-        await Task.yield()
+        let secondDidStart = await waitUntil { secondClearStarted }
+        XCTAssertTrue(secondDidStart, "Timed out waiting for second clear to start")
+        await allowLateResultsToArrive()
         await persistence.releasePersistCall(1)
         await persistence.waitForPersistCallCount(3)
 
@@ -416,8 +424,14 @@ final class HistoryStoreTests: XCTestCase {
 
         let firstClear = Task { try await store.clear() }
         await persistence.waitForPersistCallCount(2)
-        let secondClear = Task { try await store.clear() }
-        await Task.yield()
+        var secondClearStarted = false
+        let secondClear = Task {
+            secondClearStarted = true
+            try await store.clear()
+        }
+        let secondDidStart = await waitUntil { secondClearStarted }
+        XCTAssertTrue(secondDidStart, "Timed out waiting for second clear to start")
+        await allowLateResultsToArrive()
 
         let callCountWhileBlocked = await persistence.persistCallCount()
         XCTAssertEqual(callCountWhileBlocked, 2)
@@ -1055,11 +1069,14 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertFalse(store.canRetryPersistence)
 
         let flushCompleted = expectation(description: "Flush completed")
+        var flushStarted = false
         let flushTask = Task {
+            flushStarted = true
             await store.flushPendingPersistence()
             flushCompleted.fulfill()
         }
-        await Task.yield()
+        let flushDidStart = await waitUntil { flushStarted }
+        XCTAssertTrue(flushDidStart, "Timed out waiting for flush task to start")
         let earlyResult = await XCTWaiter().fulfillment(of: [flushCompleted], timeout: 0.05)
         XCTAssertEqual(earlyResult, .timedOut)
 
@@ -1103,11 +1120,14 @@ final class HistoryStoreTests: XCTestCase {
         await blocked.waitForPersistCallCount(1)
         flushingStore.beginShutdown()
         let flushCompleted = expectation(description: "Flush completed")
+        var flushStarted = false
         let flushTask = Task {
+            flushStarted = true
             await flushingStore.flushPendingPersistence()
             flushCompleted.fulfill()
         }
-        await Task.yield()
+        let flushDidStart = await waitUntil { flushStarted }
+        XCTAssertTrue(flushDidStart, "Timed out waiting for flush task to start")
         let earlyResult = await XCTWaiter().fulfillment(of: [flushCompleted], timeout: 0.05)
         XCTAssertEqual(earlyResult, .timedOut)
         await blocked.releasePersistCall(1)

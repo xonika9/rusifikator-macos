@@ -54,10 +54,12 @@ final class HistoryClipboardTests: XCTestCase {
         let editor = makeEditor(clipboard: clipboard, clock: clock)
         await submitAndWaitForSuccess(editor)
 
-        editor.copyResult()
+        await waitForTimer(on: clock) {
+            editor.copyResult()
+        }
         XCTAssertTrue(editor.copiedConfirmationVisible)
         clock.advance(by: .milliseconds(1499))
-        await Task.yield()
+        await allowLateResultsToArrive()
         XCTAssertTrue(editor.copiedConfirmationVisible)
         clock.advance(by: .milliseconds(1))
         let expired = await waitUntil { !editor.copiedConfirmationVisible }
@@ -70,11 +72,15 @@ final class HistoryClipboardTests: XCTestCase {
         let editor = makeEditor(clipboard: clipboard, clock: clock)
         await submitAndWaitForSuccess(editor)
 
-        editor.copyResult()
+        await waitForTimer(on: clock) {
+            editor.copyResult()
+        }
         clock.advance(by: .milliseconds(500))
-        editor.copyResult()
+        await waitForTimer(on: clock) {
+            editor.copyResult()
+        }
         clock.advance(by: .milliseconds(1000))
-        await Task.yield()
+        await allowLateResultsToArrive()
         XCTAssertTrue(editor.copiedConfirmationVisible)
         clock.advance(by: .milliseconds(500))
         let expired = await waitUntil { !editor.copiedConfirmationVisible }
@@ -89,24 +95,33 @@ final class HistoryClipboardTests: XCTestCase {
         let confirmation = CopyConfirmation(clipboard: clipboard, clock: clock)
 
         clipboard.succeeds = false
-        XCTAssertFalse(confirmation.copy("Текст"))
+        let firstFailureCopied = await waitForTimer(on: clock) {
+            confirmation.copy("Текст")
+        }
+        XCTAssertFalse(firstFailureCopied)
         XCTAssertEqual(confirmation.failureMessage, CopyConfirmation.failedCopyMessage)
         clock.advance(by: .milliseconds(1499))
-        await Task.yield()
+        await allowLateResultsToArrive()
         XCTAssertEqual(confirmation.failureMessage, CopyConfirmation.failedCopyMessage)
         clock.advance(by: .milliseconds(1))
         let expired = await waitUntil { confirmation.failureMessage == nil }
         XCTAssertTrue(expired)
 
         clipboard.succeeds = false
-        XCTAssertFalse(confirmation.copy("Текст"))
+        let secondFailureCopied = await waitForTimer(on: clock) {
+            confirmation.copy("Текст")
+        }
+        XCTAssertFalse(secondFailureCopied)
         XCTAssertEqual(confirmation.failureMessage, CopyConfirmation.failedCopyMessage)
         clock.advance(by: .milliseconds(500))
         clipboard.succeeds = true
-        XCTAssertTrue(confirmation.copy("Текст"))
+        let recoveryCopied = await waitForTimer(on: clock) {
+            confirmation.copy("Текст")
+        }
+        XCTAssertTrue(recoveryCopied)
         XCTAssertNil(confirmation.failureMessage)
         clock.advance(by: .milliseconds(1000))
-        await Task.yield()
+        await allowLateResultsToArrive()
         XCTAssertNotNil(confirmation.copiedID)
         XCTAssertNil(confirmation.failureMessage)
     }
@@ -164,14 +179,18 @@ final class HistoryClipboardTests: XCTestCase {
         let first = HistoryEntry(source: "Первый исходник", result: "Первый результат")
         let second = HistoryEntry(source: "Второй исходник", result: "Второй результат")
 
-        confirmation.copy(first.result, id: first.id)
+        await waitForTimer(on: clock) {
+            confirmation.copy(first.result, id: first.id)
+        }
         XCTAssertEqual(confirmation.copiedID, first.id)
         clock.advance(by: .milliseconds(500))
-        confirmation.copy(second.result, id: second.id)
+        await waitForTimer(on: clock) {
+            confirmation.copy(second.result, id: second.id)
+        }
         XCTAssertEqual(confirmation.copiedID, second.id)
 
         clock.advance(by: .milliseconds(1000))
-        await Task.yield()
+        await allowLateResultsToArrive()
         XCTAssertEqual(confirmation.copiedID, second.id)
         clock.advance(by: .milliseconds(500))
         let expired = await waitUntil { confirmation.copiedID == nil }
@@ -191,16 +210,28 @@ final class HistoryClipboardTests: XCTestCase {
         )
     }
 
+    @discardableResult
+    private func waitForTimer<T>(
+        on clock: ManualNetworkClock,
+        after action: () -> T
+    ) async -> T {
+        let timerStarted = expectation(description: "Confirmation timer started")
+        clock.onSleep = { timerStarted.fulfill() }
+        defer { clock.onSleep = nil }
+        let value = action()
+        let result = await XCTWaiter().fulfillment(of: [timerStarted], timeout: 2)
+        XCTAssertEqual(result, .completed, "Timed out waiting for confirmation timer to start")
+        return value
+    }
+
     private func submitAndWaitForSuccess(_ editor: EditorViewModel) async {
         editor.source = "Исходный текст"
         editor.submit(
             baseURL: URL(string: "https://example.invalid")!,
             model: "fixture"
         )
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while editor.state != .success && ContinuousClock.now < deadline {
-            await Task.yield()
-        }
+        let reached = await waitUntil { editor.state == .success }
+        XCTAssertTrue(reached, "Timed out waiting for editor success state")
         XCTAssertEqual(editor.state, .success)
     }
 }

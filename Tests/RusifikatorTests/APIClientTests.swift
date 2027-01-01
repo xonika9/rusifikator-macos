@@ -928,13 +928,18 @@ final class APIClientTests: XCTestCase {
     }
 
     func testCancellationEmitsExactlyOneTerminalOutcome() async throws {
+        let started = expectation(description: "Request started")
         let lock = NSLock()
         var requestCount = 0
         let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
         URLProtocolStub.handler = { _ in
-            lock.withLock {
+            let isFirst = lock.withLock {
                 requestCount += 1
+                return requestCount == 1
+            }
+            if isFirst {
+                started.fulfill()
             }
             _ = release.wait(timeout: .now() + 2)
             return .json(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"Поздно"}}]}"#)
@@ -956,9 +961,8 @@ final class APIClientTests: XCTestCase {
                 requestID: requestID
             )
         }
-        while lock.withLock({ requestCount }) == 0 {
-            await Task.yield()
-        }
+        let startedResult = await XCTWaiter().fulfillment(of: [started], timeout: 2)
+        XCTAssertEqual(startedResult, .completed, "Timed out waiting for request to start")
         task.cancel()
 
         do {
