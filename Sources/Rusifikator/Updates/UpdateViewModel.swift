@@ -95,6 +95,15 @@ final class UpdateViewModel {
                 return
             }
             state = .available(version: version, windowShown: windowShown)
+        case let .userAttentionReceived(version):
+            // Sparkle can deliver user-attention after reply(.dismiss/.skip) and
+            // session finish; only promote an active deferred update of the same version.
+            guard case let .available(currentVersion, false) = state,
+                  currentVersion == version
+            else {
+                return
+            }
+            state = .available(version: currentVersion, windowShown: true)
         case .noUpdateFound:
             state = .upToDate
         case .cancelledByUser:

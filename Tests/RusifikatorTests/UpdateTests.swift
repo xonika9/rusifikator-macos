@@ -349,10 +349,85 @@ final class UpdateViewModelTests: XCTestCase {
         XCTAssertEqual(
             reports,
             [
-                .foundUpdate(version: emptyItem.displayVersionString, windowShown: true),
+                .userAttentionReceived(version: emptyItem.displayVersionString),
                 .updateSessionFinished,
             ]
         )
+    }
+
+    func testUserAttentionPromotesActiveDeferredUpdateBeforeDismissal() {
+        let checker = UpdateCheckerSpy()
+        let model = makeModel(checker: checker)
+
+        model.handle(.foundUpdate(version: "26.12.25.1", windowShown: false))
+        XCTAssertEqual(model.state, .available(version: "26.12.25.1", windowShown: false))
+        XCTAssertEqual(model.statusDetail, "Нажми «Проверить обновления», чтобы открыть окно.")
+
+        model.handle(.userAttentionReceived(version: "26.12.25.1"))
+        XCTAssertEqual(model.state, .available(version: "26.12.25.1", windowShown: true))
+        XCTAssertEqual(model.statusDetail, "Подтверди установку в окне обновления.")
+
+        model.handle(.cancelledByUser)
+        model.handle(.updateSessionFinished)
+        XCTAssertEqual(model.state, .idle)
+        XCTAssertTrue(model.canCheck)
+    }
+
+    func testLateUserAttentionAfterDismissOrSkipDoesNotResurrectAvailableState() {
+        let checker = UpdateCheckerSpy()
+        let model = makeModel(checker: checker)
+
+        model.handle(.foundUpdate(version: "26.12.25.1", windowShown: false))
+        model.handle(.cancelledByUser)
+        model.handle(.updateSessionFinished)
+        model.handle(.userAttentionReceived(version: "26.12.25.1"))
+
+        XCTAssertEqual(model.state, .idle)
+        XCTAssertEqual(model.statusDetail, "Установлена версия 1.0 (1.0.0)")
+        XCTAssertTrue(model.canCheck)
+    }
+
+    func testUserAttentionDoesNotTransitionNonAvailableStates() {
+        let preparing = UpdateViewModel(installedVersion: "1.0", canonicalVersion: "1.0.0")
+        preparing.beginPreparing()
+        preparing.handle(.userAttentionReceived(version: "26.12.25.1"))
+        XCTAssertEqual(preparing.state, .preparing)
+
+        let idleChecker = UpdateCheckerSpy()
+        let idle = makeModel(checker: idleChecker)
+        idle.handle(.userAttentionReceived(version: "26.12.25.1"))
+        XCTAssertEqual(idle.state, .idle)
+
+        let checkingChecker = UpdateCheckerSpy()
+        let checking = makeModel(checker: checkingChecker)
+        checking.checkForUpdates()
+        XCTAssertEqual(checking.state, .checking)
+        checking.handle(.userAttentionReceived(version: "26.12.25.1"))
+        XCTAssertEqual(checking.state, .checking)
+
+        let upToDateChecker = UpdateCheckerSpy()
+        let upToDate = makeModel(checker: upToDateChecker)
+        upToDate.handle(.noUpdateFound)
+        upToDate.handle(.userAttentionReceived(version: "26.12.25.1"))
+        XCTAssertEqual(upToDate.state, .upToDate)
+
+        let failedChecker = UpdateCheckerSpy()
+        let failed = makeModel(checker: failedChecker)
+        failed.handle(.failed(message: "Не удалось загрузить обновление."))
+        failed.handle(.userAttentionReceived(version: "26.12.25.1"))
+        XCTAssertEqual(failed.state, .failed("Не удалось загрузить обновление."))
+    }
+
+    func testUserAttentionForMismatchedVersionDoesNotPromoteNewerUpdate() {
+        let checker = UpdateCheckerSpy()
+        let model = makeModel(checker: checker)
+
+        model.handle(.foundUpdate(version: "26.12.26.1", windowShown: false))
+        model.handle(.userAttentionReceived(version: "26.12.25.1"))
+        XCTAssertEqual(model.state, .available(version: "26.12.26.1", windowShown: false))
+
+        model.handle(.userAttentionReceived(version: "26.12.26.1"))
+        XCTAssertEqual(model.state, .available(version: "26.12.26.1", windowShown: true))
     }
 
     private func makeModel(checker: UpdateCheckerSpy) -> UpdateViewModel {

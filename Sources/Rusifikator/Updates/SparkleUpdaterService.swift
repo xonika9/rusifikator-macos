@@ -77,7 +77,7 @@ final class SparkleDelegateBridge: NSObject, SPUUpdaterDelegate,
 
     nonisolated func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
         let version = update.displayVersionString
-        deliver(.foundUpdate(version: version, windowShown: true))
+        deliver(.userAttentionReceived(version: version))
     }
 
     nonisolated func standardUserDriverWillFinishUpdateSession() {

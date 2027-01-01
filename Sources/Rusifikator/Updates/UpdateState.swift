@@ -28,6 +28,7 @@ protocol UpdateStarting: UpdateChecking {
 enum UpdateReport: Equatable, Sendable {
     case availabilityChanged(Bool)
     case foundUpdate(version: String, windowShown: Bool)
+    case userAttentionReceived(version: String)
     case noUpdateFound
     case cancelledByUser
     case failed(message: String)
