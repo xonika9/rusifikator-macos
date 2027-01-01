@@ -58,15 +58,22 @@ struct ProviderOrigin: Equatable, Sendable {
                 throw Error.invalidHost
             }
             var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
-            guard let canonical = inet_ntop(
-                AF_INET6,
-                &address,
-                &buffer,
-                socklen_t(buffer.count)
-            ) else {
+            guard let canonical = buffer.withUnsafeMutableBufferPointer({ bufferPointer -> String? in
+                guard let baseAddress = bufferPointer.baseAddress,
+                      let formatted = inet_ntop(
+                          AF_INET6,
+                          &address,
+                          baseAddress,
+                          socklen_t(bufferPointer.count)
+                      )
+                else {
+                    return nil
+                }
+                return String(cString: formatted)
+            }) else {
                 throw Error.invalidHost
             }
-            return String(cString: canonical)
+            return canonical
         }
 
         for scalar in host.unicodeScalars {
