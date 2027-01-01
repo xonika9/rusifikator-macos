@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import base64
+import concurrent.futures
 import fcntl
 import hashlib
 import os
@@ -11,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -1833,5 +1835,290 @@ sys.exit(result.returncode)
         self.assert_smoke_passes()
 
 
+class _ClassFixtureError:
+    failureException = AssertionError
+
+    def __init__(self, description):
+        self.description = description
+
+    def id(self):
+        return self.description
+
+    def shortDescription(self):
+        return None
+
+    def __str__(self):
+        return self.description
+
+    def __repr__(self):
+        return f"<_ClassFixtureError description={self.description!r}>"
+
+
+class _RecordingTestResult(unittest.TestResult):
+    """Captures result callbacks for one test case for atomic main-thread replay."""
+
+    def __init__(self, failfast=False, tb_locals=False):
+        super().__init__()
+        self.failfast = failfast
+        self.tb_locals = tb_locals
+        self.events = []
+
+    def _record(self, method_name, *args):
+        self.events.append((method_name, args))
+
+    def startTest(self, test):
+        super().startTest(test)
+        self._record("startTest", test)
+
+    def stopTest(self, test):
+        self._record("stopTest", test)
+        super().stopTest(test)
+
+    def addError(self, test, err):
+        super().addError(test, err)
+        self._record("addError", test, err)
+
+    def addFailure(self, test, err):
+        super().addFailure(test, err)
+        self._record("addFailure", test, err)
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self._record("addSuccess", test)
+
+    def addSkip(self, test, reason):
+        super().addSkip(test, reason)
+        self._record("addSkip", test, reason)
+
+    def addExpectedFailure(self, test, err):
+        super().addExpectedFailure(test, err)
+        self._record("addExpectedFailure", test, err)
+
+    def addUnexpectedSuccess(self, test):
+        super().addUnexpectedSuccess(test)
+        self._record("addUnexpectedSuccess", test)
+
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        self._record("addSubTest", test, subtest, err)
+
+    def addDuration(self, test, elapsed):
+        super().addDuration(test, elapsed)
+        self._record("addDuration", test, elapsed)
+
+    def replay(self, target):
+        for method_name, args in self.events:
+            callback = getattr(target, method_name, None)
+            if callback is not None:
+                callback(*args)
+
+
+def _flatten_tests(suite):
+    cases = []
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            cases.extend(_flatten_tests(item))
+        else:
+            cases.append(item)
+    return cases
+
+
+def _run_class_setup(cls, cases, result):
+    if getattr(cls, "__unittest_skip__", False):
+        reason = getattr(cls, "__unittest_skip_why__", "")
+        for case in cases:
+            result.startTest(case)
+            result.addSkip(case, reason)
+            result.stopTest(case)
+        return False
+    set_up_class = getattr(cls, "setUpClass", None)
+    if set_up_class is None:
+        return True
+    try:
+        set_up_class()
+    except unittest.SkipTest as error:
+        for case in cases:
+            result.startTest(case)
+            result.addSkip(case, str(error))
+            result.stopTest(case)
+        return False
+    except Exception:
+        exc_info = sys.exc_info()
+        for case in cases:
+            result.startTest(case)
+            result.addError(case, exc_info)
+            result.stopTest(case)
+        _run_class_cleanups(cls, result)
+        return False
+    return True
+
+
+def _run_class_cleanups(cls, result):
+    do_cleanups = getattr(cls, "doClassCleanups", None)
+    if do_cleanups is None:
+        return
+    try:
+        do_cleanups()
+    except Exception:
+        result.addError(
+            _ClassFixtureError(f"doClassCleanups ({cls.__qualname__})"),
+            sys.exc_info(),
+        )
+    for exc_info in getattr(cls, "tearDown_exceptions", ()):
+        result.addError(
+            _ClassFixtureError(f"addClassCleanup ({cls.__qualname__})"),
+            exc_info,
+        )
+
+
+def _run_class_teardown(cls, result):
+    tear_down_class = getattr(cls, "tearDownClass", None)
+    try:
+        if tear_down_class is not None:
+            tear_down_class()
+    except Exception:
+        result.addError(
+            _ClassFixtureError(f"tearDownClass ({cls.__qualname__})"),
+            sys.exc_info(),
+        )
+    finally:
+        _run_class_cleanups(cls, result)
+
+
+class _ParallelTestSuite:
+    """Runs isolated TestCase instances concurrently and replays results safely."""
+
+    def __init__(self, cases, jobs):
+        self.cases = list(cases)
+        self.jobs = jobs
+
+    def __call__(self, result):
+        return self.run(result)
+
+    def run(self, result):
+        grouped = {}
+        for case in self.cases:
+            grouped.setdefault(type(case), []).append(case)
+
+        started_classes = []
+        scheduled_cases = []
+        try:
+            for cls, cases in grouped.items():
+                if _run_class_setup(cls, cases, result):
+                    started_classes.append(cls)
+                    scheduled_cases.extend(cases)
+
+            if not scheduled_cases:
+                return result
+
+            # Submit longer smoke-test cases first so they overlap with the
+            # faster release-script fixtures instead of forming a tail.
+            scheduled_cases.sort(key=lambda case: 0 if isinstance(case, SmokeTestScriptTests) else 1)
+
+            stop_event = threading.Event()
+            failfast = getattr(result, "failfast", False)
+            tb_locals = getattr(result, "tb_locals", False)
+
+            def execute(case):
+                if stop_event.is_set():
+                    return None
+                local_result = _RecordingTestResult(failfast=failfast, tb_locals=tb_locals)
+                case.run(local_result)
+                return local_result
+
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=min(self.jobs, len(scheduled_cases))
+            ) as executor:
+                futures = [executor.submit(execute, case) for case in scheduled_cases]
+                try:
+                    for future in concurrent.futures.as_completed(futures):
+                        local_result = future.result()
+                        if local_result is None:
+                            continue
+                        local_result.replay(result)
+                        if result.shouldStop:
+                            stop_event.set()
+                            for pending in futures:
+                                pending.cancel()
+                            break
+                except BaseException:
+                    stop_event.set()
+                    for pending in futures:
+                        pending.cancel()
+                    raise
+        finally:
+            for cls in reversed(started_classes):
+                _run_class_teardown(cls, result)
+        return result
+
+
+class ParallelTextTestRunner(unittest.TextTestRunner):
+    def __init__(self, *args, jobs=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.jobs = _default_test_jobs() if jobs is None else jobs
+
+    def run(self, test):
+        cases = _flatten_tests(test) if isinstance(test, unittest.TestSuite) else [test]
+        if self.jobs <= 1 or self.buffer or len(cases) <= 1:
+            return super().run(test)
+        return super().run(_ParallelTestSuite(cases, jobs=self.jobs))
+
+
+def _default_test_jobs():
+    return min(8, os.cpu_count() or 4)
+
+
+def _parse_positive_int(raw, source):
+    try:
+        value = int(raw)
+    except ValueError as error:
+        raise ValueError(f"{source} must be a positive integer, got: {raw!r}") from error
+    if value < 1:
+        raise ValueError(f"{source} must be a positive integer, got: {raw!r}")
+    return value
+
+
+def _extract_jobs_arg(argv):
+    env_raw = os.environ.get("RUSIFIKATOR_TEST_JOBS")
+    jobs = (
+        _parse_positive_int(env_raw, "RUSIFIKATOR_TEST_JOBS")
+        if env_raw
+        else _default_test_jobs()
+    )
+    remaining = [argv[0]]
+    index = 1
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "--":
+            remaining.extend(argv[index:])
+            break
+        if arg in ("--jobs", "-j"):
+            if index + 1 >= len(argv):
+                raise ValueError(f"{arg} requires a positive integer")
+            jobs = _parse_positive_int(argv[index + 1], arg)
+            index += 2
+            continue
+        if arg.startswith("--jobs="):
+            jobs = _parse_positive_int(arg.split("=", 1)[1], "--jobs")
+            index += 1
+            continue
+        remaining.append(arg)
+        index += 1
+    return jobs, remaining
+
+
 if __name__ == "__main__":
-    unittest.main()
+    try:
+        _test_jobs, _remaining_argv = _extract_jobs_arg(sys.argv)
+    except ValueError as _error:
+        print(f"error: {_error}", file=sys.stderr)
+        sys.exit(2)
+    class _ConfiguredParallelRunner(ParallelTextTestRunner):
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault("jobs", _test_jobs)
+            super().__init__(*args, **kwargs)
+
+    unittest.main(
+        argv=_remaining_argv,
+        testRunner=_ConfiguredParallelRunner,
+    )
