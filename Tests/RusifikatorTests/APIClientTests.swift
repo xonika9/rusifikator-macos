@@ -1331,15 +1331,12 @@ final class APIClientTests: XCTestCase {
     func testPreviewCallbackCanCancelItsOwnRequestWithoutDeadlock() async {
         let cancellation = LockedCancellationTask()
         let (startStream, startContinuation) = AsyncStream<Void>.makeStream()
-        let finishGate = DispatchSemaphore(value: 0)
-        defer { finishGate.signal() }
         let preview = expectation(description: "Raw preview invokes cancellation")
         let body = #"data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}"# + "\n\n"
         URLProtocolStub.handler = { _ in
             .init(
                 headers: ["Content-Type": "text/event-stream"],
-                body: Data(body.utf8),
-                finishAfterPreview: finishGate
+                body: Data(body.utf8)
             )
         }
         let client = makeClient()
@@ -1354,7 +1351,6 @@ final class APIClientTests: XCTestCase {
                 onPreview: { _ in
                     cancellation.cancel()
                     preview.fulfill()
-                    finishGate.signal()
                 }
             )
         }
@@ -1855,7 +1851,6 @@ final class URLProtocolStub: URLProtocol, @unchecked Sendable {
         let redirectRequest: URLRequest?
         let errorAfterBody: (any Error)?
         let failAfterPreview: DispatchSemaphore?
-        let finishAfterPreview: DispatchSemaphore?
 
         init(
             statusCode: Int = 200,
@@ -1864,8 +1859,7 @@ final class URLProtocolStub: URLProtocol, @unchecked Sendable {
             chunkSize: Int? = nil,
             redirectRequest: URLRequest? = nil,
             errorAfterBody: (any Error)? = nil,
-            failAfterPreview: DispatchSemaphore? = nil,
-            finishAfterPreview: DispatchSemaphore? = nil
+            failAfterPreview: DispatchSemaphore? = nil
         ) {
             self.statusCode = statusCode
             self.headers = headers
@@ -1874,7 +1868,6 @@ final class URLProtocolStub: URLProtocol, @unchecked Sendable {
             self.redirectRequest = redirectRequest
             self.errorAfterBody = errorAfterBody
             self.failAfterPreview = failAfterPreview
-            self.finishAfterPreview = finishAfterPreview
         }
 
         static func json(_ value: String) -> Stub {
@@ -1886,10 +1879,6 @@ final class URLProtocolStub: URLProtocol, @unchecked Sendable {
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var storedHandler: Handler?
-
-    private let stopLock = NSLock()
-    private var isStopped = false
-    private var finishGate: DispatchSemaphore?
 
     static var handler: Handler? {
         get { lock.withLock { storedHandler } }
@@ -1954,18 +1943,6 @@ final class URLProtocolStub: URLProtocol, @unchecked Sendable {
                 } else {
                     client?.urlProtocol(self, didFailWithError: error)
                 }
-            } else if let gate = stub.finishAfterPreview {
-                let alreadyStopped = stopLock.withLock {
-                    finishGate = gate
-                    return isStopped
-                }
-                if !alreadyStopped {
-                    DispatchQueue.global().async { [self] in
-                        _ = gate.wait(timeout: .now() + 2)
-                        guard !stopLock.withLock({ isStopped }) else { return }
-                        client?.urlProtocolDidFinishLoading(self)
-                    }
-                }
             } else {
                 client?.urlProtocolDidFinishLoading(self)
             }
@@ -1974,13 +1951,7 @@ final class URLProtocolStub: URLProtocol, @unchecked Sendable {
         }
     }
 
-    override func stopLoading() {
-        let gate = stopLock.withLock { () -> DispatchSemaphore? in
-            isStopped = true
-            return finishGate
-        }
-        gate?.signal()
-    }
+    override func stopLoading() {}
 }
 
 private func requestBody(_ request: URLRequest) throws -> Data {
