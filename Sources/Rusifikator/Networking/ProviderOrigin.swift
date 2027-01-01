@@ -45,12 +45,28 @@ struct ProviderOrigin: Equatable, Sendable {
                 ? String(host.dropFirst().dropLast())
                 : host
             var address = in6_addr()
+            // Restrict before inet_pton because Darwin accepts `%zone` suffixes and
+            // encodes or drops them in the parsed address instead of rejecting them.
             guard !literal.isEmpty,
+                  literal.unicodeScalars.allSatisfy({
+                      ($0.value >= 48 && $0.value <= 57)
+                          || ($0.value >= 97 && $0.value <= 102)
+                          || $0 == ":" || $0 == "."
+                  }),
                   literal.withCString({ inet_pton(AF_INET6, $0, &address) == 1 })
             else {
                 throw Error.invalidHost
             }
-            return literal
+            var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            guard let canonical = inet_ntop(
+                AF_INET6,
+                &address,
+                &buffer,
+                socklen_t(buffer.count)
+            ) else {
+                throw Error.invalidHost
+            }
+            return String(cString: canonical)
         }
 
         for scalar in host.unicodeScalars {

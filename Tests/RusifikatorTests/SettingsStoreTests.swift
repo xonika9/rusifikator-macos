@@ -156,7 +156,12 @@ final class SettingsStoreTests: XCTestCase {
             "https://example.com%40evil.com/v1",
             "https://example.com%3a443/v1",
             "https://[not-an-ip]/v1",
-            "https://[::::]/v1"
+            "https://[::::]/v1",
+            "https://[2001:db8::1::2]/v1",
+            "https://[fe80::1%25en0]/v1",
+            "https://[fe80::1%en0]/v1",
+            "https://[::1%25lo0]/v1",
+            "https://[2001:db8::1%00foo]/v1"
         ]
         let validOrigin = try ProviderOrigin(
             url: XCTUnwrap(URL(string: "https://example.com/v1"))
@@ -220,6 +225,71 @@ final class SettingsStoreTests: XCTestCase {
             "https://[2001:db8::1]:8443/v1/chat/completions"
         )
         XCTAssertTrue(customPort.permits(endpoint))
+    }
+
+    func testProviderOriginCanonicalizesEquivalentIPv6Spellings() throws {
+        let equivalentURLs = try [
+            "https://[2001:0db8::1]/v1",
+            "https://[2001:db8:0:0:0:0:0:1]/v1",
+            "https://[2001:DB8::1]:443/v1",
+            "https://[2001:DB8:0000:0000:0000:0000:0000:0001]:443/chat/completions"
+        ].map { try XCTUnwrap(URL(string: $0)) }
+        let origins = try equivalentURLs.map(ProviderOrigin.init(url:))
+
+        for origin in origins {
+            XCTAssertEqual(origin.host, "2001:db8::1")
+            XCTAssertEqual(origin.canonicalString, "https://[2001:db8::1]")
+            XCTAssertEqual(origin, origins[0])
+            for url in equivalentURLs {
+                XCTAssertTrue(origin.permits(url), url.absoluteString)
+            }
+        }
+
+        let loopbackExpanded = try ProviderOrigin(
+            url: XCTUnwrap(URL(string: "https://[0:0:0:0:0:0:0:1]/v1"))
+        )
+        let loopbackShort = try ProviderOrigin(
+            url: XCTUnwrap(URL(string: "https://[::1]:443/v1"))
+        )
+        XCTAssertEqual(loopbackExpanded, loopbackShort)
+        XCTAssertEqual(loopbackExpanded.canonicalString, "https://[::1]")
+
+        let unspecified = try ProviderOrigin(
+            url: XCTUnwrap(URL(string: "https://[0:0:0:0:0:0:0:0]/v1"))
+        )
+        XCTAssertEqual(unspecified.canonicalString, "https://[::]")
+
+        XCTAssertEqual(
+            try ProviderOrigin.canonicalString(
+                for: XCTUnwrap(URL(string: "https://[2001:db8:0:1:1:1:1:1]/v1"))
+            ),
+            "https://[2001:db8:0:1:1:1:1:1]"
+        )
+        XCTAssertEqual(
+            try ProviderOrigin.canonicalString(
+                for: XCTUnwrap(URL(string: "https://[2001:db8:0:0:1:0:0:1]/v1"))
+            ),
+            "https://[2001:db8::1:0:0:1]"
+        )
+        XCTAssertEqual(
+            try ProviderOrigin.canonicalString(
+                for: XCTUnwrap(URL(string: "https://[2001:db8:0:0:1:0:0:0]/v1"))
+            ),
+            "https://[2001:db8:0:0:1::]"
+        )
+
+        let mappedDotted = try ProviderOrigin(
+            url: XCTUnwrap(URL(string: "https://[::ffff:192.0.2.1]/v1"))
+        )
+        let mappedHex = try ProviderOrigin(
+            url: XCTUnwrap(URL(string: "https://[::FFFF:c000:0201]/v1"))
+        )
+        let mappedExpanded = try ProviderOrigin(
+            url: XCTUnwrap(URL(string: "https://[0:0:0:0:0:ffff:192.0.2.1]:443/v1"))
+        )
+        XCTAssertEqual(mappedDotted.canonicalString, "https://[::ffff:192.0.2.1]")
+        XCTAssertEqual(mappedHex, mappedDotted)
+        XCTAssertEqual(mappedExpanded, mappedDotted)
     }
 
     @MainActor

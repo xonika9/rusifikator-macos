@@ -73,7 +73,12 @@ final class CredentialStoreTests: XCTestCase {
             "https://@example.com/v1",
             "https://example.com%00.evil/v1",
             "https://example.com%2f.evil/v1",
-            "https://[not-an-ip]/v1"
+            "https://[not-an-ip]/v1",
+            "https://[2001:db8::1::2]/v1",
+            "https://[fe80::1%25en0]/v1",
+            "https://[fe80::1%en0]/v1",
+            "https://[::1%25lo0]/v1",
+            "https://[2001:db8::1%00foo]/v1"
         ]
 
         for raw in invalidURLs {
@@ -92,14 +97,22 @@ final class CredentialStoreTests: XCTestCase {
     }
 
     func testIPv6ProviderOriginKeepsSavedKeyBoundToSameOrigin() throws {
-        let implicit = try XCTUnwrap(URL(string: "https://[2001:db8::1]/v1"))
-        let explicit = try XCTUnwrap(
+        let padded = try XCTUnwrap(URL(string: "https://[2001:0db8::1]/v1"))
+        let expanded = try XCTUnwrap(
+            URL(string: "https://[2001:db8:0:0:0:0:0:1]:443/v1")
+        )
+        let uppercase = try XCTUnwrap(
             URL(string: "https://[2001:DB8::1]:443/chat/completions")
         )
+        let otherAddress = try XCTUnwrap(URL(string: "https://[2001:db8::2]/v1"))
         let otherPort = try XCTUnwrap(URL(string: "https://[2001:db8::1]:8443/v1"))
-        try store.saveAPIKey("ipv6-secret", for: implicit)
+        try store.saveAPIKey("ipv6-secret", for: padded)
 
-        XCTAssertEqual(try store.apiKey(for: explicit), "ipv6-secret")
+        XCTAssertEqual(try store.apiKey(for: expanded), "ipv6-secret")
+        XCTAssertEqual(try store.apiKey(for: uppercase), "ipv6-secret")
+        XCTAssertThrowsError(try store.apiKey(for: otherAddress)) { error in
+            XCTAssertEqual(error as? CredentialStoreError, .providerOriginMismatch)
+        }
         XCTAssertThrowsError(try store.apiKey(for: otherPort)) { error in
             XCTAssertEqual(error as? CredentialStoreError, .providerOriginMismatch)
         }
