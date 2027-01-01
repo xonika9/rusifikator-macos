@@ -1927,6 +1927,8 @@ def _run_class_setup(cls, cases, result):
     if getattr(cls, "__unittest_skip__", False):
         reason = getattr(cls, "__unittest_skip_why__", "")
         for case in cases:
+            if result.shouldStop:
+                break
             result.startTest(case)
             result.addSkip(case, reason)
             result.stopTest(case)
@@ -1937,17 +1939,17 @@ def _run_class_setup(cls, cases, result):
     try:
         set_up_class()
     except unittest.SkipTest as error:
-        for case in cases:
-            result.startTest(case)
-            result.addSkip(case, str(error))
-            result.stopTest(case)
+        result.addSkip(
+            _ClassFixtureError(f"setUpClass ({cls.__qualname__})"),
+            str(error),
+        )
+        _run_class_cleanups(cls, result)
         return False
     except Exception:
-        exc_info = sys.exc_info()
-        for case in cases:
-            result.startTest(case)
-            result.addError(case, exc_info)
-            result.stopTest(case)
+        result.addError(
+            _ClassFixtureError(f"setUpClass ({cls.__qualname__})"),
+            sys.exc_info(),
+        )
         _run_class_cleanups(cls, result)
         return False
     return True
@@ -2004,11 +2006,15 @@ class _ParallelTestSuite:
         scheduled_cases = []
         try:
             for cls, cases in grouped.items():
+                if result.shouldStop:
+                    break
                 if _run_class_setup(cls, cases, result):
                     started_classes.append(cls)
                     scheduled_cases.extend(cases)
+                if result.shouldStop:
+                    break
 
-            if not scheduled_cases:
+            if result.shouldStop or not scheduled_cases:
                 return result
 
             # Submit longer smoke-test cases first so they overlap with the
@@ -2092,6 +2098,10 @@ def _extract_jobs_arg(argv):
         if arg == "--":
             remaining.extend(argv[index:])
             break
+        if arg in ("-k", "--durations") and index + 1 < len(argv):
+            remaining.extend(argv[index:index + 2])
+            index += 2
+            continue
         if arg in ("--jobs", "-j"):
             if index + 1 >= len(argv):
                 raise ValueError(f"{arg} requires a positive integer")
