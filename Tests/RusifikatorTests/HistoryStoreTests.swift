@@ -542,10 +542,14 @@ final class HistoryStoreTests: XCTestCase {
         await persistence.waitForPersistCallCount(2)
 
         let flushCompleted = expectation(description: "Flush completed")
+        var flushStarted = false
         let flushTask = Task {
+            flushStarted = true
             await store.flushPendingPersistence()
             flushCompleted.fulfill()
         }
+        let flushDidStart = await waitUntil { flushStarted }
+        XCTAssertTrue(flushDidStart, "Timed out waiting for flush task to start")
 
         await persistence.releasePersistCall(1)
         await persistence.waitForPersistCallCount(3)
@@ -1237,7 +1241,13 @@ final class HistoryStoreTests: XCTestCase {
         store.retryPersistence()
         await persistence.waitForPersistCallCount(2)
 
-        let clearTask = Task { try await store.clear() }
+        var clearStarted = false
+        let clearTask = Task {
+            clearStarted = true
+            try await store.clear()
+        }
+        let clearDidStart = await waitUntil { clearStarted }
+        XCTAssertTrue(clearDidStart, "Timed out waiting for clear task to start")
         await allowLateResultsToArrive()
         let callsBeforeRetryRelease = await persistence.persistCallCount()
         XCTAssertEqual(callsBeforeRetryRelease, 2)
@@ -1267,8 +1277,18 @@ final class HistoryStoreTests: XCTestCase {
         store.retryPersistence()
         await persistence.waitForPersistCallCount(2)
 
-        let firstClear = Task { try await store.clear() }
-        let secondClear = Task { try await store.clear() }
+        var firstClearStarted = false
+        let firstClear = Task {
+            firstClearStarted = true
+            try await store.clear()
+        }
+        var secondClearStarted = false
+        let secondClear = Task {
+            secondClearStarted = true
+            try await store.clear()
+        }
+        let clearsDidStart = await waitUntil { firstClearStarted && secondClearStarted }
+        XCTAssertTrue(clearsDidStart, "Timed out waiting for clear tasks to start")
         await allowLateResultsToArrive()
         XCTAssertFalse(store.canRetryPersistence)
 
@@ -1353,8 +1373,13 @@ final class HistoryStoreTests: XCTestCase {
         store.retryPersistence()
         await persistence.waitForPersistCallCount(2)
 
-        let clearTask = Task { try await store.clear() }
-        await allowLateResultsToArrive()
+        var clearStarted = false
+        let clearTask = Task {
+            clearStarted = true
+            try await store.clear()
+        }
+        let clearDidStart = await waitUntil { clearStarted }
+        XCTAssertTrue(clearDidStart, "Timed out waiting for clear task to start")
         store.beginShutdown()
         await persistence.releasePersistCall(2)
         try await clearTask.value
