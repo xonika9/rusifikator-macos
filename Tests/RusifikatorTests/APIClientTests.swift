@@ -1346,6 +1346,193 @@ final class APIClientTests: XCTestCase {
         catch { XCTAssertEqual(error as? APIError, .cancelled) }
     }
 
+    func testNetworkMetricsFormatterFormatsCompleteSummary() {
+        let base = Date(timeIntervalSinceReferenceDate: 0)
+        let snapshot = NetworkMetricsFormatter.Snapshot(
+            taskStartDate: base,
+            taskEndDate: base.addingTimeInterval(2.5),
+            redirectCount: 2,
+            transactionCount: 3,
+            lastTransaction: .init(
+                domainLookupStartDate: base.addingTimeInterval(0.125),
+                domainLookupEndDate: base.addingTimeInterval(0.25),
+                connectStartDate: base.addingTimeInterval(0.25),
+                connectEndDate: base.addingTimeInterval(0.75),
+                secureConnectionStartDate: base.addingTimeInterval(0.375),
+                secureConnectionEndDate: base.addingTimeInterval(0.625),
+                requestStartDate: base.addingTimeInterval(0.75),
+                requestEndDate: base.addingTimeInterval(0.875),
+                responseStartDate: base.addingTimeInterval(1.5),
+                responseEndDate: base.addingTimeInterval(2.25),
+                networkProtocolName: "h2",
+                isProxyConnection: true,
+                isReusedConnection: false
+            )
+        )
+
+        XCTAssertEqual(
+            NetworkMetricsFormatter.summary(from: snapshot),
+            "total=2500ms; dns=125ms; connect=500ms; tls=250ms; request=125ms; "
+                + "serverWait=625ms; response=750ms; protocol=h2; proxy=true; "
+                + "reused=false; redirects=2; transactions=3"
+        )
+    }
+
+    func testNetworkMetricsFormatterHandlesMissingDatesAndReusedConnection() {
+        let base = Date(timeIntervalSinceReferenceDate: 0)
+        let snapshot = NetworkMetricsFormatter.Snapshot(
+            taskStartDate: base,
+            taskEndDate: base.addingTimeInterval(1.0),
+            redirectCount: 0,
+            transactionCount: 1,
+            lastTransaction: .init(
+                domainLookupStartDate: base,
+                domainLookupEndDate: nil,
+                connectStartDate: nil,
+                connectEndDate: base.addingTimeInterval(0.25),
+                secureConnectionStartDate: nil,
+                secureConnectionEndDate: nil,
+                requestStartDate: base.addingTimeInterval(0.25),
+                requestEndDate: nil,
+                responseStartDate: base.addingTimeInterval(0.5),
+                responseEndDate: base.addingTimeInterval(0.75),
+                networkProtocolName: nil,
+                isProxyConnection: false,
+                isReusedConnection: true
+            )
+        )
+
+        XCTAssertEqual(
+            NetworkMetricsFormatter.summary(from: snapshot),
+            "total=1000ms; dns=-; connect=-; tls=-; request=-; serverWait=-; "
+                + "response=250ms; protocol=-; proxy=false; reused=true; "
+                + "redirects=0; transactions=1"
+        )
+    }
+
+    func testNetworkMetricsFormatterClampsNegativeDurationsToZero() {
+        let base = Date(timeIntervalSinceReferenceDate: 10)
+        let snapshot = NetworkMetricsFormatter.Snapshot(
+            taskStartDate: base.addingTimeInterval(1.0),
+            taskEndDate: base,
+            redirectCount: 1,
+            transactionCount: 2,
+            lastTransaction: .init(
+                domainLookupStartDate: base.addingTimeInterval(0.5),
+                domainLookupEndDate: base,
+                connectStartDate: base.addingTimeInterval(0.5),
+                connectEndDate: base,
+                secureConnectionStartDate: base.addingTimeInterval(0.5),
+                secureConnectionEndDate: base,
+                requestStartDate: base.addingTimeInterval(0.5),
+                requestEndDate: base.addingTimeInterval(0.25),
+                responseStartDate: base,
+                responseEndDate: base.addingTimeInterval(-0.5),
+                networkProtocolName: "http/1.1",
+                isProxyConnection: false,
+                isReusedConnection: false
+            )
+        )
+
+        XCTAssertEqual(
+            NetworkMetricsFormatter.summary(from: snapshot),
+            "total=0ms; dns=0ms; connect=0ms; tls=0ms; request=0ms; "
+                + "serverWait=0ms; response=0ms; protocol=http/1.1; proxy=false; "
+                + "reused=false; redirects=1; transactions=2"
+        )
+    }
+
+    func testNetworkMetricsFormatterHandlesEmptyTransactionMetrics() {
+        let base = Date(timeIntervalSinceReferenceDate: 0)
+        let snapshot = NetworkMetricsFormatter.Snapshot(
+            taskStartDate: base,
+            taskEndDate: base.addingTimeInterval(0.25),
+            redirectCount: 1,
+            transactionCount: 0,
+            lastTransaction: nil
+        )
+
+        XCTAssertEqual(
+            NetworkMetricsFormatter.summary(from: snapshot),
+            "total=250ms; dns=-; connect=-; tls=-; request=-; serverWait=-; "
+                + "response=-; protocol=-; proxy=false; reused=false; "
+                + "redirects=1; transactions=0"
+        )
+    }
+
+    func testDiagnosticSingleLineReplacesControlCharactersAndTrimsEdges() {
+        let raw = "\r\n  line1\r\nline2\t\u{0000}\u{0007}\u{001B}\u{007F}end  \n"
+        XCTAssertEqual(
+            NetworkDiagnosticEvent.singleLine(raw),
+            "line1  line2     end"
+        )
+
+        let event = NetworkDiagnosticEvent.completed(
+            requestCode: "A1B2C3D4",
+            failure: .init(
+                domain: "NS\r\nDomain",
+                code: -1,
+                description: "first\nsecond\tthird"
+            ),
+            bytesSent: 10,
+            bytesReceived: 20
+        )
+        XCTAssertFalse(event.message.contains("\n"))
+        XCTAssertFalse(event.message.contains("\r"))
+        XCTAssertFalse(event.message.contains("\t"))
+        XCTAssertEqual(
+            event.message,
+            "Request A1B2C3D4 transport failed; errorDomain=NS  Domain; "
+                + "errorCode=-1; error=first second third; sent=10B; received=20B"
+        )
+    }
+
+    func testDiagnosticSingleLinePreservesUnicodeWithinCap() {
+        let text = "Привет, café 日本語 🚀👍🏽"
+        XCTAssertEqual(NetworkDiagnosticEvent.singleLine(text), text)
+    }
+
+    func testDiagnosticSingleLineTruncatesAt240UnicodeScalars() {
+        let ascii = String(repeating: "a", count: 300)
+        let sanitizedASCII = NetworkDiagnosticEvent.singleLine(ascii)
+        XCTAssertEqual(sanitizedASCII.unicodeScalars.count, 240)
+        XCTAssertEqual(sanitizedASCII, String(repeating: "a", count: 240))
+
+        let cyrillic = String(repeating: "ж", count: 300)
+        let sanitizedCyrillic = NetworkDiagnosticEvent.singleLine(cyrillic)
+        XCTAssertEqual(sanitizedCyrillic.unicodeScalars.count, 240)
+        XCTAssertEqual(sanitizedCyrillic, String(repeating: "ж", count: 240))
+
+        let skinToneEmoji = "👍🏽"
+        XCTAssertEqual(skinToneEmoji.unicodeScalars.count, 2)
+        let prefixedEmoji = "a" + String(repeating: skinToneEmoji, count: 150)
+        let sanitizedSkinTone = NetworkDiagnosticEvent.singleLine(prefixedEmoji)
+        XCTAssertEqual(sanitizedSkinTone.unicodeScalars.count, 240)
+        XCTAssertEqual(
+            sanitizedSkinTone,
+            String(prefixedEmoji.unicodeScalars.prefix(240))
+        )
+        XCTAssertEqual(String(decoding: sanitizedSkinTone.utf8, as: UTF8.self), sanitizedSkinTone)
+
+        let familyEmoji = "👨‍👩‍👧‍👦"
+        XCTAssertEqual(familyEmoji.unicodeScalars.count, 7)
+        let manyFamilyEmoji = String(repeating: familyEmoji, count: 50)
+        let expectedFamily = manyFamilyEmoji.unicodeScalars.prefix(240)
+            .reduce(into: "") { result, scalar in
+                result.unicodeScalars.append(scalar == "\u{200D}" ? " " : scalar)
+            }
+            .trimmingCharacters(in: .whitespaces)
+        let sanitizedFamily = NetworkDiagnosticEvent.singleLine(manyFamilyEmoji)
+        XCTAssertEqual(sanitizedFamily.unicodeScalars.count, 239)
+        XCTAssertEqual(sanitizedFamily, expectedFamily)
+        XCTAssertEqual(String(decoding: sanitizedFamily.utf8, as: UTF8.self), sanitizedFamily)
+
+        let trailingControl = String(repeating: "x", count: 239) + "\n" + "tail"
+        let sanitizedTrailingControl = NetworkDiagnosticEvent.singleLine(trailingControl)
+        XCTAssertEqual(sanitizedTrailingControl.unicodeScalars.count, 239)
+        XCTAssertEqual(sanitizedTrailingControl, String(repeating: "x", count: 239))
+    }
+
     private func assertSingleTerminalOutcome(
         _ events: [NetworkDiagnosticEvent],
         expectedOutcome: NetworkDiagnosticOutcome,

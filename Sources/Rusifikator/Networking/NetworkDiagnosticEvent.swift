@@ -59,7 +59,7 @@ enum NetworkDiagnosticEvent: Equatable, Sendable {
         }
     }
 
-    private static func singleLine(_ value: String) -> String {
+    static func singleLine(_ value: String) -> String {
         var sanitized = ""
         sanitized.reserveCapacity(min(value.utf8.count, 240))
         for scalar in value.unicodeScalars.prefix(240) {
@@ -133,11 +133,47 @@ enum NetworkDiagnosticOutcome: Equatable, Sendable {
 }
 
 enum NetworkMetricsFormatter {
+    struct TransactionSnapshot: Equatable, Sendable {
+        var domainLookupStartDate: Date?
+        var domainLookupEndDate: Date?
+        var connectStartDate: Date?
+        var connectEndDate: Date?
+        var secureConnectionStartDate: Date?
+        var secureConnectionEndDate: Date?
+        var requestStartDate: Date?
+        var requestEndDate: Date?
+        var responseStartDate: Date?
+        var responseEndDate: Date?
+        var networkProtocolName: String?
+        var isProxyConnection: Bool = false
+        var isReusedConnection: Bool = false
+    }
+
+    struct Snapshot: Equatable, Sendable {
+        var taskStartDate: Date
+        var taskEndDate: Date
+        var redirectCount: Int = 0
+        var transactionCount: Int = 0
+        var lastTransaction: TransactionSnapshot?
+    }
+
     static func summary(for metrics: URLSessionTaskMetrics) -> String {
-        let transaction = metrics.transactionMetrics.last
+        summary(
+            from: Snapshot(
+                taskStartDate: metrics.taskInterval.start,
+                taskEndDate: metrics.taskInterval.end,
+                redirectCount: metrics.redirectCount,
+                transactionCount: metrics.transactionMetrics.count,
+                lastTransaction: metrics.transactionMetrics.last.map(TransactionSnapshot.init)
+            )
+        )
+    }
+
+    static func summary(from metrics: Snapshot) -> String {
+        let transaction = metrics.lastTransaction
         let total = milliseconds(
-            from: metrics.taskInterval.start,
-            to: metrics.taskInterval.end
+            from: metrics.taskStartDate,
+            to: metrics.taskEndDate
         )
         let dns = milliseconds(
             from: transaction?.domainLookupStartDate,
@@ -176,7 +212,7 @@ enum NetworkMetricsFormatter {
             "proxy=\(transaction?.isProxyConnection ?? false)",
             "reused=\(transaction?.isReusedConnection ?? false)",
             "redirects=\(metrics.redirectCount)",
-            "transactions=\(metrics.transactionMetrics.count)"
+            "transactions=\(metrics.transactionCount)"
         ].joined(separator: "; ")
     }
 
@@ -185,5 +221,25 @@ enum NetworkMetricsFormatter {
             return "-"
         }
         return "\(max(0, Int(end.timeIntervalSince(start) * 1_000)))ms"
+    }
+}
+
+private extension NetworkMetricsFormatter.TransactionSnapshot {
+    init(_ transaction: URLSessionTaskTransactionMetrics) {
+        self.init(
+            domainLookupStartDate: transaction.domainLookupStartDate,
+            domainLookupEndDate: transaction.domainLookupEndDate,
+            connectStartDate: transaction.connectStartDate,
+            connectEndDate: transaction.connectEndDate,
+            secureConnectionStartDate: transaction.secureConnectionStartDate,
+            secureConnectionEndDate: transaction.secureConnectionEndDate,
+            requestStartDate: transaction.requestStartDate,
+            requestEndDate: transaction.requestEndDate,
+            responseStartDate: transaction.responseStartDate,
+            responseEndDate: transaction.responseEndDate,
+            networkProtocolName: transaction.networkProtocolName,
+            isProxyConnection: transaction.isProxyConnection,
+            isReusedConnection: transaction.isReusedConnection
+        )
     }
 }
