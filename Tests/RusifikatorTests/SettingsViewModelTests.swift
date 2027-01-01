@@ -1778,6 +1778,179 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(model.saveState, .idle)
     }
 
+    func testSaveAndEndSettingsPresentationCancelInFlightConnectionCheckAndIgnoreLateResults() async {
+        for shouldFailLate in [true, false] {
+            let (defaults, suiteName) = makeDefaults()
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let checker = ControlledConnectionChecker()
+            let model = await loaded(
+                makeModel(suite: defaults, connectionChecker: checker)
+            )
+            model.draftProviderURL = "https://saved.example/v1"
+            model.draftModel = "saved/model"
+            model.draftAPIKey = "saved-key"
+
+            model.checkConnection()
+            guard await waitForConnectionCallCount(1, checker: checker) else { return }
+            XCTAssertEqual(model.connectionState, .checking)
+
+            let saved = await model.save()
+            XCTAssertTrue(saved)
+            XCTAssertEqual(checker.cancellationCount(), 1)
+            XCTAssertEqual(model.connectionState, .idle)
+            XCTAssertEqual(model.saveState, .success)
+
+            model.endSettingsPresentation()
+            XCTAssertEqual(model.connectionState, .idle)
+            XCTAssertEqual(model.saveState, .idle)
+
+            if shouldFailLate {
+                await checker.fail(call: 0, with: APIError.unauthorized)
+            } else {
+                await checker.succeed(call: 0)
+            }
+            await allowLateResultsToArrive()
+
+            XCTAssertEqual(model.connectionState, .idle)
+            XCTAssertNil(model.feedback)
+        }
+    }
+
+    func testEndSettingsPresentationCancelsInFlightCheckAndPreservesCompletedConnectionStates() async {
+        let checker = ControlledConnectionChecker()
+        let model = await loaded(makeModel(connectionChecker: checker))
+        model.draftAPIKey = "saved-key"
+
+        // In-flight check is cancelled and late failure is ignored.
+        model.checkConnection()
+        guard await waitForConnectionCallCount(1, checker: checker) else { return }
+        XCTAssertEqual(model.connectionState, .checking)
+
+        model.endSettingsPresentation()
+        XCTAssertEqual(checker.cancellationCount(), 1)
+        XCTAssertEqual(model.connectionState, .idle)
+
+        await checker.fail(call: 0, with: APIError.unauthorized)
+        await allowLateResultsToArrive()
+        XCTAssertEqual(model.connectionState, .idle)
+        XCTAssertNil(model.feedback)
+
+        // Completed success survives endSettingsPresentation().
+        model.checkConnection()
+        guard await waitForConnectionCallCount(2, checker: checker) else { return }
+        await checker.succeed(call: 1)
+        guard await waitForConnectionState(.success, model: model) else { return }
+        model.endSettingsPresentation()
+        XCTAssertEqual(model.connectionState, .success)
+
+        // Completed failure survives both no-op save() and endSettingsPresentation().
+        model.checkConnection()
+        guard await waitForConnectionCallCount(3, checker: checker) else { return }
+        await checker.fail(call: 2, with: APIError.unauthorized)
+        guard await waitForConnectionState(
+            .failure(APIError.unauthorized.localizedDescription),
+            model: model
+        ) else { return }
+        let saved = await model.save()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(
+            model.connectionState,
+            .failure(APIError.unauthorized.localizedDescription)
+        )
+        model.endSettingsPresentation()
+        XCTAssertEqual(
+            model.connectionState,
+            .failure(APIError.unauthorized.localizedDescription)
+        )
+    }
+
+    func testSaveKeychainFailureCancelsPendingLoadConnectionCheckAndPreservesFeedback() async {
+        let credentials = ControlledSettingsCredentials()
+        let checker = ControlledConnectionChecker()
+        let model = makeModel(credentials: credentials, connectionChecker: checker)
+
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
+
+        model.checkConnection()
+        XCTAssertEqual(model.connectionState, .checking)
+
+        let saveTask = Task { await model.save() }
+        guard await credentials.waitForReads(2) else { return }
+        XCTAssertEqual(model.connectionState, .idle)
+
+        let keychainError = CredentialStoreError.keychainFailure(-25293)
+        await credentials.failRead(1, with: keychainError)
+        let saved = await saveTask.value
+        XCTAssertFalse(saved)
+
+        await credentials.finishRead(0, key: nil)
+        await allowLateResultsToArrive()
+
+        let callCount = await checker.callCount()
+        XCTAssertEqual(callCount, 0)
+        XCTAssertEqual(model.connectionState, .idle)
+        XCTAssertEqual(model.saveState, .failure(keychainError.localizedDescription))
+        XCTAssertEqual(
+            model.feedback,
+            SettingsViewModel.Feedback(text: keychainError.localizedDescription, isError: true)
+        )
+    }
+
+    func testSaveSuccessAndEndPresentationCancelPendingLoadConnectionCheck() async {
+        let credentials = ControlledSettingsCredentials()
+        let checker = ControlledConnectionChecker()
+        let model = makeModel(credentials: credentials, connectionChecker: checker)
+
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
+
+        model.checkConnection()
+        XCTAssertEqual(model.connectionState, .checking)
+
+        let saveTask = Task { await model.save() }
+        guard await credentials.waitForReads(2) else { return }
+        XCTAssertEqual(model.connectionState, .idle)
+
+        await credentials.finishRead(1, key: nil)
+        let saved = await saveTask.value
+        XCTAssertTrue(saved)
+
+        model.endSettingsPresentation()
+        XCTAssertEqual(model.saveState, .idle)
+        XCTAssertEqual(model.connectionState, .idle)
+
+        await credentials.finishRead(0, key: "stored-key")
+        await allowLateResultsToArrive()
+
+        let callCount = await checker.callCount()
+        XCTAssertEqual(callCount, 0)
+        XCTAssertEqual(model.connectionState, .idle)
+    }
+
+    func testEndSettingsPresentationCancelsPendingLoadConnectionCheck() async {
+        let credentials = ControlledSettingsCredentials()
+        let checker = ControlledConnectionChecker()
+        let model = makeModel(credentials: credentials, connectionChecker: checker)
+
+        model.settingsDidAppear()
+        guard await credentials.waitForReads(1) else { return }
+
+        model.checkConnection()
+        XCTAssertEqual(model.connectionState, .checking)
+
+        model.endSettingsPresentation()
+        XCTAssertEqual(model.connectionState, .idle)
+
+        await credentials.finishRead(0, key: "stored-key")
+        await model.waitForInitialLoad()
+        await allowLateResultsToArrive()
+
+        let callCount = await checker.callCount()
+        XCTAssertEqual(callCount, 0)
+        XCTAssertEqual(model.connectionState, .idle)
+    }
+
     func testSettingsReappearRetriesFailedInitialCredentialLoadAfterPopoverClose() async {
         let credentials = ControlledSettingsCredentials()
         let model = makeModel(credentials: credentials)
@@ -2103,16 +2276,25 @@ private actor RecordingConnectionChecker: ConnectionChecking {
 private actor ControlledConnectionChecker: ConnectionChecking {
     private var calls: [(url: URL, model: String, apiKey: String)] = []
     private var continuations: [CheckedContinuation<Void, any Error>] = []
+    private nonisolated let cancelledCalls = Mutex(0)
 
     func checkConnection(baseURL: URL, model: String, apiKey: String) async throws {
         calls.append((baseURL, model, apiKey))
-        try await withCheckedThrowingContinuation { continuation in
-            continuations.append(continuation)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                continuations.append(continuation)
+            }
+        } onCancel: {
+            self.cancelledCalls.withLock { $0 += 1 }
         }
     }
 
     func callCount() -> Int {
         calls.count
+    }
+
+    nonisolated func cancellationCount() -> Int {
+        cancelledCalls.withLock { $0 }
     }
 
     func succeed(call index: Int) {

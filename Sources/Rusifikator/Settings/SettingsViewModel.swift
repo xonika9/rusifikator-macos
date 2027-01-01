@@ -202,6 +202,7 @@ final class SettingsViewModel {
     func save() async -> Bool {
         guard canChangeAppliedSettings else { return false }
         showsAPIKey = false
+        cancelInFlightConnectionCheck()
         let generation = draftGeneration
         let partialPreviewEnabled = draftPartialPreviewEnabled
         let operation = CredentialWriteOperation()
@@ -401,6 +402,7 @@ final class SettingsViewModel {
 
     func endSettingsPresentation() {
         showsAPIKey = false
+        cancelInFlightConnectionCheck()
         if saveState == .success {
             saveState = .idle
         }
@@ -413,10 +415,7 @@ final class SettingsViewModel {
     func beginShutdown() {
         isShuttingDown = true
         invalidateCredentialLoad()
-        invalidateConnectionCheck()
-        if connectionState == .checking {
-            connectionState = .idle
-        }
+        cancelInFlightConnectionCheck()
     }
 
     func flushStartedSave() async {
@@ -601,6 +600,13 @@ final class SettingsViewModel {
         isApplyingSaveResult = true
         changes()
         isApplyingSaveResult = false
+    }
+
+    private func cancelInFlightConnectionCheck() {
+        invalidateConnectionCheck()
+        if connectionState == .checking {
+            connectionState = .idle
+        }
     }
 
     private func invalidateConnectionCheck() {
