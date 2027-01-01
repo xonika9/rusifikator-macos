@@ -395,7 +395,13 @@ final class EditorResultSurfaceTests: XCTestCase {
         let api = ResultSurfaceAPI()
         let credentials = ResultSurfaceCredentials()
         let clipboard = RecordingClipboard()
-        let surface = try await makeEditorSurface(api: api, credentials: credentials, clipboard: clipboard)
+        let previewClock = ManualNetworkClock()
+        let surface = try await makeEditorSurface(
+            api: api,
+            credentials: credentials,
+            clipboard: clipboard,
+            previewClock: previewClock
+        )
         defer {
             surface.tearDown()
             Task { await api.finish("") }
@@ -419,14 +425,22 @@ final class EditorResultSurfaceTests: XCTestCase {
         ]
         let body = bodyChunks.joined()
         let previewChunks = ["\""] + bodyChunks + ["\""]
+        // Matches PreviewPublication.deliveryInterval (private in production code).
+        let previewDeliveryInterval: Duration = .milliseconds(100)
         var expected = ""
-        for chunk in previewChunks {
+        for (index, chunk) in previewChunks.enumerated() {
             expected += chunk
             await api.preview(expected)
+            if index > 0 {
+                previewClock.advance(by: previewDeliveryInterval)
+            }
             let preview = try await waitForText(expected, in: host)
             XCTAssertEqual(Array(preview.string.utf16), Array(expected.utf16))
             XCTAssertFalse(preview.isSelectable)
             assertUniformAttributes(in: preview, expectedColor: NSColor(AppTheme.text))
+            if index < previewChunks.count - 1 {
+                try await waitUntil(in: host) { previewClock.sleepingCount == 1 }
+            }
         }
 
         await api.finish(body)
@@ -642,7 +656,8 @@ final class EditorResultSurfaceTests: XCTestCase {
     func testNonEditableResultUpdatesPreserveSourceEditorUndoHistory() async throws {
         let api = ResultSurfaceAPI()
         let credentials = ResultSurfaceCredentials()
-        let surface = try await makeEditorSurface(api: api, credentials: credentials)
+        let previewClock = ManualNetworkClock()
+        let surface = try await makeEditorSurface(api: api, credentials: credentials, previewClock: previewClock)
         defer {
             surface.tearDown()
             Task { await api.finish("") }
@@ -686,6 +701,7 @@ final class EditorResultSurfaceTests: XCTestCase {
         // First preview chunk mounts textResult and sets initial non-editable text.
         await api.preview("Черновик")
         let preview = try await waitForText("Черновик", in: host)
+        try await waitUntil(in: host) { previewClock.sleepingCount == 1 }
         XCTAssertFalse(preview === sourceTextView)
         XCTAssertFalse(preview.isEditable)
         XCTAssertFalse(preview.allowsUndo, "Non-editable result surface must disable allowsUndo")
@@ -693,6 +709,7 @@ final class EditorResultSurfaceTests: XCTestCase {
 
         // Incremental streaming append on textResult must also preserve source undo history.
         await api.preview("Черновик с продолжением.")
+        previewClock.advance(by: .milliseconds(100))
         let appendedPreview = try await waitForText("Черновик с продолжением.", in: host)
         XCTAssertTrue(appendedPreview === preview)
         XCTAssertTrue(undoManager.canUndo, "Incremental streaming preview append must not clear source undo history")
@@ -908,7 +925,8 @@ final class EditorResultSurfaceTests: XCTestCase {
         waitForSettings: Bool = true,
         emptySizingOptions: Bool = false,
         appearance: NSAppearance? = nil,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        previewClock: any NetworkClock = ContinuousNetworkClock()
     ) async throws -> EditorSurfaceFixture {
         _ = NSApplication.shared
         let resolved: SurfaceEnvironment
@@ -922,7 +940,8 @@ final class EditorResultSurfaceTests: XCTestCase {
             credentials: editorCredentials ?? credentials,
             clipboard: clipboard,
             history: history,
-            now: now
+            now: now,
+            clock: previewClock
         )
         let host = NSHostingView(rootView: EditorView(
             editor: editor,
