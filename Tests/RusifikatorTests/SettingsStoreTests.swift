@@ -439,6 +439,263 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: plistURL), foreignData)
     }
 
+    @MainActor
+    func testLaunchAgentRegisterWritesOwnerOnlyPermissionsAndLeavesNoTemporaryFiles() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let plistURL = directory.appendingPathComponent("dev.gotacat.Rusifikator.plist")
+        let executableURL = URL(fileURLWithPath: "/Applications/Rusifikator.app/Contents/MacOS/Rusifikator")
+        let service = LaunchAgentLoginItemService(
+            plistURL: plistURL,
+            executableURL: executableURL,
+            bundleIdentifier: "dev.gotacat.Rusifikator"
+        )
+
+        try service.register()
+
+        XCTAssertEqual(posixPermissions(at: plistURL), 0o600)
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: directory.path),
+            [plistURL.lastPathComponent]
+        )
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o644],
+            ofItemAtPath: plistURL.path
+        )
+        XCTAssertEqual(posixPermissions(at: plistURL), 0o644)
+
+        try service.register()
+
+        XCTAssertEqual(posixPermissions(at: plistURL), 0o600)
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: directory.path),
+            [plistURL.lastPathComponent]
+        )
+    }
+
+    @MainActor
+    func testLaunchAgentRejectsLiveSymlinkWithMatchingLabelWithoutTouchingSymlinkOrTarget() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let executableURL = URL(fileURLWithPath: "/Applications/Rusifikator.app/Contents/MacOS/Rusifikator")
+        let targetURL = directory.appendingPathComponent("target.plist")
+        let plistURL = directory.appendingPathComponent("dev.gotacat.Rusifikator.plist")
+        let targetData = try PropertyListSerialization.data(
+            fromPropertyList: [
+                "Label": "dev.gotacat.Rusifikator",
+                "ProgramArguments": [executableURL.path],
+                "RunAtLoad": true
+            ] as [String: Any],
+            format: .xml,
+            options: 0
+        )
+        try targetData.write(to: targetURL)
+        try FileManager.default.createSymbolicLink(at: plistURL, withDestinationURL: targetURL)
+
+        let service = LaunchAgentLoginItemService(
+            plistURL: plistURL,
+            executableURL: executableURL,
+            bundleIdentifier: "dev.gotacat.Rusifikator"
+        )
+
+        XCTAssertEqual(service.status, .disabled)
+        XCTAssertThrowsError(try service.register()) { error in
+            XCTAssertEqual(error as? LoginItemError, .foreignLaunchAgent)
+        }
+        XCTAssertEqual(
+            try FileManager.default.destinationOfSymbolicLink(atPath: plistURL.path),
+            targetURL.path
+        )
+        XCTAssertEqual(try Data(contentsOf: targetURL), targetData)
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted(),
+            [plistURL.lastPathComponent, targetURL.lastPathComponent].sorted()
+        )
+
+        try service.unregister()
+        XCTAssertEqual(
+            try FileManager.default.destinationOfSymbolicLink(atPath: plistURL.path),
+            targetURL.path
+        )
+        XCTAssertEqual(try Data(contentsOf: targetURL), targetData)
+    }
+
+    @MainActor
+    func testLaunchAgentRejectsDanglingSymlinkWithoutReplacingIt() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let missingTargetURL = directory.appendingPathComponent("missing.plist")
+        let plistURL = directory.appendingPathComponent("dev.gotacat.Rusifikator.plist")
+        try FileManager.default.createSymbolicLink(at: plistURL, withDestinationURL: missingTargetURL)
+
+        let service = LaunchAgentLoginItemService(
+            plistURL: plistURL,
+            executableURL: URL(fileURLWithPath: "/Applications/Rusifikator.app/Contents/MacOS/Rusifikator"),
+            bundleIdentifier: "dev.gotacat.Rusifikator"
+        )
+
+        XCTAssertEqual(service.status, .disabled)
+        XCTAssertThrowsError(try service.register()) { error in
+            XCTAssertEqual(error as? LoginItemError, .foreignLaunchAgent)
+        }
+        XCTAssertEqual(
+            try FileManager.default.destinationOfSymbolicLink(atPath: plistURL.path),
+            missingTargetURL.path
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missingTargetURL.path))
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: directory.path),
+            [plistURL.lastPathComponent]
+        )
+
+        try service.unregister()
+        XCTAssertEqual(
+            try FileManager.default.destinationOfSymbolicLink(atPath: plistURL.path),
+            missingTargetURL.path
+        )
+    }
+
+    @MainActor
+    func testLaunchAgentRejectsNonRegularFileAtPlistPath() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let plistURL = directory.appendingPathComponent("dev.gotacat.Rusifikator.plist")
+        try FileManager.default.createDirectory(at: plistURL, withIntermediateDirectories: true)
+
+        let service = LaunchAgentLoginItemService(
+            plistURL: plistURL,
+            executableURL: URL(fileURLWithPath: "/Applications/Rusifikator.app/Contents/MacOS/Rusifikator"),
+            bundleIdentifier: "dev.gotacat.Rusifikator"
+        )
+
+        XCTAssertEqual(service.status, .disabled)
+        XCTAssertThrowsError(try service.register()) { error in
+            XCTAssertEqual(error as? LoginItemError, .foreignLaunchAgent)
+        }
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: plistURL.path, isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue)
+
+        try service.unregister()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: plistURL.path, isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue)
+    }
+
+    @MainActor
+    func testMainLoginItemRegisterCleansUpStaleOwnedFallbackAndPreservesForeignOrFailed() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let identifier = "dev.gotacat.Rusifikator"
+        let stalePlistURL = directory.appendingPathComponent("stale.plist")
+        let oldFallback = LaunchAgentLoginItemService(
+            plistURL: stalePlistURL,
+            executableURL: URL(fileURLWithPath: "/Applications/Old.app/Contents/MacOS/Rusifikator"),
+            bundleIdentifier: identifier
+        )
+        let currentFallback = LaunchAgentLoginItemService(
+            plistURL: stalePlistURL,
+            executableURL: URL(fileURLWithPath: "/Applications/Rusifikator.app/Contents/MacOS/Rusifikator"),
+            bundleIdentifier: identifier
+        )
+
+        try oldFallback.register()
+        XCTAssertEqual(currentFallback.status, .disabled)
+
+        let failingSystem = FakeSystemLoginItemService(status: .notRegistered)
+        failingSystem.registerError = NSError(domain: "Test", code: 1)
+        let failingController = LoginItemController(
+            service: MainAppLoginItemService(service: failingSystem, fallback: currentFallback)
+        )
+        XCTAssertThrowsError(try failingController.setEnabled(true))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stalePlistURL.path))
+
+        let system = FakeSystemLoginItemService(status: .notRegistered)
+        let controller = LoginItemController(
+            service: MainAppLoginItemService(service: system, fallback: currentFallback)
+        )
+        XCTAssertEqual(controller.status, .disabled)
+
+        try controller.setEnabled(true)
+
+        XCTAssertEqual(system.registerCallCount, 1)
+        XCTAssertEqual(controller.status, .enabled)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stalePlistURL.path))
+
+        let foreignPlistURL = directory.appendingPathComponent("foreign.plist")
+        let foreignData = try PropertyListSerialization.data(
+            fromPropertyList: [
+                "Label": "com.example.Other",
+                "ProgramArguments": ["/usr/bin/true"],
+                "RunAtLoad": true
+            ] as [String: Any],
+            format: .xml,
+            options: 0
+        )
+        try foreignData.write(to: foreignPlistURL)
+
+        let foreignFallback = LaunchAgentLoginItemService(
+            plistURL: foreignPlistURL,
+            executableURL: URL(fileURLWithPath: "/Applications/Rusifikator.app/Contents/MacOS/Rusifikator"),
+            bundleIdentifier: identifier
+        )
+        let foreignSystem = FakeSystemLoginItemService(status: .notRegistered)
+        let foreignController = LoginItemController(
+            service: MainAppLoginItemService(service: foreignSystem, fallback: foreignFallback)
+        )
+
+        try foreignController.setEnabled(true)
+
+        XCTAssertEqual(foreignSystem.registerCallCount, 1)
+        XCTAssertEqual(foreignController.status, .enabled)
+        XCTAssertEqual(try Data(contentsOf: foreignPlistURL), foreignData)
+
+        let targetURL = directory.appendingPathComponent("symlink-target.plist")
+        let matchingData = try PropertyListSerialization.data(
+            fromPropertyList: [
+                "Label": identifier,
+                "ProgramArguments": ["/Applications/Old.app/Contents/MacOS/Rusifikator"],
+                "RunAtLoad": true
+            ] as [String: Any],
+            format: .xml,
+            options: 0
+        )
+        try matchingData.write(to: targetURL)
+        let symlinkPlistURL = directory.appendingPathComponent("symlink.plist")
+        try FileManager.default.createSymbolicLink(at: symlinkPlistURL, withDestinationURL: targetURL)
+
+        let symlinkFallback = LaunchAgentLoginItemService(
+            plistURL: symlinkPlistURL,
+            executableURL: URL(fileURLWithPath: "/Applications/Rusifikator.app/Contents/MacOS/Rusifikator"),
+            bundleIdentifier: identifier
+        )
+        let symlinkSystem = FakeSystemLoginItemService(status: .notRegistered)
+        let symlinkController = LoginItemController(
+            service: MainAppLoginItemService(service: symlinkSystem, fallback: symlinkFallback)
+        )
+
+        try symlinkController.setEnabled(true)
+
+        XCTAssertEqual(symlinkSystem.registerCallCount, 1)
+        XCTAssertEqual(symlinkController.status, .enabled)
+        XCTAssertEqual(
+            try FileManager.default.destinationOfSymbolicLink(atPath: symlinkPlistURL.path),
+            targetURL.path
+        )
+        XCTAssertEqual(try Data(contentsOf: targetURL), matchingData)
+    }
+
+    private func posixPermissions(at url: URL) -> Int? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            return nil
+        }
+        return (attributes[.posixPermissions] as? NSNumber)?.intValue
+    }
+
     private func makeTemporaryDirectory() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -481,6 +738,7 @@ private final class FakeSystemLoginItemService: SystemLoginItemServicing {
     var status: SMAppService.Status
     var registerCallCount = 0
     var unregisterCallCount = 0
+    var registerError: (any Error)?
 
     init(status: SMAppService.Status) {
         self.status = status
@@ -488,6 +746,9 @@ private final class FakeSystemLoginItemService: SystemLoginItemServicing {
 
     func register() throws {
         registerCallCount += 1
+        if let registerError {
+            throw registerError
+        }
         status = .enabled
     }
 

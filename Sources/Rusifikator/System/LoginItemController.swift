@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ServiceManagement
 
@@ -123,6 +124,7 @@ final class MainAppLoginItemService: LoginItemServicing {
             try fallback.register()
         } else {
             try service.register()
+            try? fallback?.unregister()
         }
     }
 
@@ -142,6 +144,14 @@ final class MainAppLoginItemService: LoginItemServicing {
 
 @MainActor
 final class LaunchAgentLoginItemService: LoginItemServicing {
+    private enum ExistingPlistState {
+        case missing
+        case owned([String: Any])
+        case foreign
+    }
+
+    private static let maximumPlistBytes = 1_048_576
+
     private let plistURL: URL
     private let executableURL: URL
     private let bundleIdentifier: String
@@ -157,7 +167,7 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
     }
 
     var status: LoginItemController.Status {
-        guard let plist = ownedPlist(),
+        guard case let .owned(plist) = inspectExistingPlist(),
               plist["ProgramArguments"] as? [String] == [executableURL.path],
               plist["RunAtLoad"] as? Bool == true
         else {
@@ -166,24 +176,61 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
         return .enabled
     }
 
-    private func ownedPlist() -> [String: Any]? {
-        guard let data = try? Data(contentsOf: plistURL),
-              let plist = try? PropertyListSerialization.propertyList(
-                  from: data,
-                  format: nil
-              ) as? [String: Any],
+    private func inspectExistingPlist() -> ExistingPlistState {
+        let fileDescriptor = open(
+            plistURL.path,
+            O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
+        )
+        guard fileDescriptor >= 0 else {
+            return errno == ENOENT ? .missing : .foreign
+        }
+        defer {
+            _ = close(fileDescriptor)
+        }
+
+        var fileStatus = stat()
+        guard fstat(fileDescriptor, &fileStatus) == 0,
+              (fileStatus.st_mode & S_IFMT) == S_IFREG,
+              fileStatus.st_size >= 0,
+              fileStatus.st_size <= Self.maximumPlistBytes
+        else {
+            return .foreign
+        }
+
+        var data = Data()
+        data.reserveCapacity(Int(fileStatus.st_size))
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let bytesRead = Darwin.read(fileDescriptor, &buffer, buffer.count)
+            if bytesRead < 0 {
+                if errno == EINTR {
+                    continue
+                }
+                return .foreign
+            }
+            if bytesRead == 0 {
+                break
+            }
+            if data.count + bytesRead > Self.maximumPlistBytes {
+                return .foreign
+            }
+            data.append(buffer, count: bytesRead)
+        }
+
+        guard let plist = try? PropertyListSerialization.propertyList(
+            from: data,
+            format: nil
+        ) as? [String: Any],
               plist["Label"] as? String == bundleIdentifier
         else {
-            return nil
+            return .foreign
         }
-        return plist
+        return .owned(plist)
     }
 
     func register() throws {
-        if FileManager.default.fileExists(atPath: plistURL.path) {
-            guard ownedPlist() != nil else {
-                throw LoginItemError.foreignLaunchAgent
-            }
+        if case .foreign = inspectExistingPlist() {
+            throw LoginItemError.foreignLaunchAgent
         }
         let definition: [String: Any] = [
             "Label": bundleIdentifier,
@@ -201,30 +248,97 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
-        try data.write(to: plistURL, options: .atomic)
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o600],
-            ofItemAtPath: plistURL.path
-        )
+        try writeAtomicallyWithOwnerOnlyPermissions(data, to: plistURL)
     }
 
     func unregister() throws {
-        guard ownedPlist() != nil else {
+        guard case .owned = inspectExistingPlist() else {
             return
         }
-        do {
-            try FileManager.default.removeItem(at: plistURL)
-        } catch let error as CocoaError where error.code == .fileNoSuchFile {
-            return
+        guard unlink(plistURL.path) == 0 || errno == ENOENT else {
+            throw loginItemPOSIXError(errno)
         }
     }
 
     func openSystemSettings() {
         SMAppService.openSystemSettingsLoginItems()
     }
+
+    private func writeAtomicallyWithOwnerOnlyPermissions(
+        _ data: Data,
+        to destinationURL: URL
+    ) throws {
+        let directoryURL = destinationURL.deletingLastPathComponent()
+        let temporaryURL = directoryURL.appendingPathComponent(
+            ".\(destinationURL.lastPathComponent).\(UUID().uuidString).tmp"
+        )
+        let fileDescriptor = open(
+            temporaryURL.path,
+            O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+            0o600
+        )
+        guard fileDescriptor >= 0 else {
+            throw loginItemPOSIXError(errno)
+        }
+        var openDescriptor: Int32? = fileDescriptor
+        var didReplace = false
+        defer {
+            if let openDescriptor {
+                _ = close(openDescriptor)
+            }
+            if !didReplace {
+                _ = unlink(temporaryURL.path)
+            }
+        }
+
+        guard fchmod(fileDescriptor, 0o600) == 0 else {
+            throw loginItemPOSIXError(errno)
+        }
+        try writeAll(data, to: fileDescriptor)
+        guard close(fileDescriptor) == 0 else {
+            let code = errno
+            openDescriptor = nil
+            throw loginItemPOSIXError(code)
+        }
+        openDescriptor = nil
+        guard rename(temporaryURL.path, destinationURL.path) == 0 else {
+            throw loginItemPOSIXError(errno)
+        }
+        didReplace = true
+    }
+
+    private func writeAll(_ data: Data, to fileDescriptor: Int32) throws {
+        try data.withUnsafeBytes { buffer in
+            guard let baseAddress = buffer.baseAddress else {
+                return
+            }
+            var offset = 0
+            while offset < buffer.count {
+                let written = Darwin.write(
+                    fileDescriptor,
+                    baseAddress.advanced(by: offset),
+                    buffer.count - offset
+                )
+                if written < 0 {
+                    if errno == EINTR {
+                        continue
+                    }
+                    throw loginItemPOSIXError(errno)
+                }
+                if written == 0 {
+                    throw loginItemPOSIXError(EIO)
+                }
+                offset += written
+            }
+        }
+    }
 }
 
-enum LoginItemError: LocalizedError {
+private func loginItemPOSIXError(_ code: Int32) -> NSError {
+    NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: nil)
+}
+
+enum LoginItemError: LocalizedError, Equatable {
     case applicationMustBeInstalled
     case foreignLaunchAgent
 
