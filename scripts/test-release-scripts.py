@@ -1730,6 +1730,8 @@ def install_handlers():
         log("signal {}".format(signum))
         with open(state / "signal.marker", "a") as handle:
             handle.write("{} {}\n".format(os.getpid(), signum))
+        if scenario == "ignore_term" and signum == signal.SIGTERM:
+            return
         sys.exit(128 + signum)
     signal.signal(signal.SIGTERM, handler)
     signal.signal(signal.SIGINT, handler)
@@ -2013,6 +2015,106 @@ sys.stderr.write(result.stderr)
 sys.exit(result.returncode)
 ''')
         self.assert_smoke_passes()
+
+    def start_smoke_process(self, scenario, tmp_dir):
+        env = env_with_bin(
+            self.bin,
+            HOME=str(self.home),
+            TMPDIR=str(tmp_dir),
+            RUSIFIKATOR_SMOKE_STATIC_ONLY="0",
+            FAKE_APP_SCENARIO=scenario,
+            FAKE_APP_STATE=str(self.state),
+        )
+        env.pop("RUSIFIKATOR_DATA_DIR", None)
+        proc = subprocess.Popen(
+            ["/bin/zsh", str(self.scripts / "smoke-test-app.sh"), str(self.app)],
+            cwd=self.root,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+
+        def stop_process():
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait(timeout=5)
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
+
+        self.addCleanup(stop_process)
+        return proc
+
+    def wait_for_file_contains(self, path, text, timeout=10):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if path.exists() and text in path.read_text():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def assert_reentrant_signal_completes_cleanup(self, initial_sig, reentrant_sig):
+        smoke_tmp = self.root / f"tmp-{initial_sig.name.lower()}-{reentrant_sig.name.lower()}"
+        smoke_tmp.mkdir()
+        proc = self.start_smoke_process("ignore_term", smoke_tmp)
+        self.assertTrue(
+            self.wait_for_file_contains(self.state / "events.log", "primary_claimed"),
+            "fixture primary instance did not claim lock",
+        )
+        primary_pid = self.read_pid("primary.pid")
+        data_dir = Path((self.state / "data_dirs.log").read_text().splitlines()[0])
+        self.assertTrue(data_dir.exists())
+        self.assertEqual(data_dir.parent.resolve(), smoke_tmp.resolve())
+
+        os.kill(proc.pid, initial_sig)
+        self.assertTrue(
+            self.wait_for_file_contains(self.state / "signal.marker", f"{primary_pid} 15"),
+            "cleanup_smoke_processes did not send SIGTERM to fixture primary",
+        )
+        self.assertIsNone(proc.poll(), "smoke-test-app.sh exited before cleanup escalation")
+        os.kill(proc.pid, reentrant_sig)
+        time.sleep(0.2)
+        self.assertIsNone(proc.poll(), "re-entrant signal aborted cleanup mid-way")
+        self.assertTrue(self.process_running(primary_pid))
+        os.kill(proc.pid, reentrant_sig)
+
+        stdout, stderr = proc.communicate(timeout=15)
+        self.assertEqual(proc.returncode, 128 + initial_sig, stdout + stderr)
+        self.assertTrue(self.wait_not_running(primary_pid))
+        self.assertFalse(data_dir.exists(), "temporary RUSIFIKATOR_DATA_DIR must be cleaned up")
+        self.assertEqual(list(smoke_tmp.iterdir()), [])
+
+    def test_smoke_test_sighup_exits_129_and_cleans_up(self):
+        smoke_tmp = self.root / "tmp-sighup"
+        smoke_tmp.mkdir()
+        proc = self.start_smoke_process("normal", smoke_tmp)
+        self.assertTrue(
+            self.wait_for_file_contains(self.state / "events.log", "primary_claimed"),
+            "fixture primary instance did not claim lock",
+        )
+        primary_pid = self.read_pid("primary.pid")
+        data_dir = Path((self.state / "data_dirs.log").read_text().splitlines()[0])
+        self.assertTrue(data_dir.exists())
+        self.assertEqual(data_dir.parent.resolve(), smoke_tmp.resolve())
+
+        os.kill(proc.pid, signal.SIGHUP)
+        stdout, stderr = proc.communicate(timeout=15)
+        self.assertEqual(proc.returncode, 129, stdout + stderr)
+        self.assertTrue(self.wait_not_running(primary_pid))
+        self.assertIn(f"{primary_pid} 15", (self.state / "signal.marker").read_text())
+        self.assertFalse(data_dir.exists(), "temporary RUSIFIKATOR_DATA_DIR must be cleaned up")
+        self.assertEqual(list(smoke_tmp.iterdir()), [])
+
+    def test_smoke_test_reentrant_sighup_does_not_abort_cleanup(self):
+        self.assert_reentrant_signal_completes_cleanup(signal.SIGTERM, signal.SIGHUP)
+
+    def test_smoke_test_reentrant_sigterm_does_not_abort_cleanup(self):
+        self.assert_reentrant_signal_completes_cleanup(signal.SIGHUP, signal.SIGTERM)
 
 
 class _ClassFixtureError:

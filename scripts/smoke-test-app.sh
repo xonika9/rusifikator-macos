@@ -124,6 +124,8 @@ session_is_busy() {
 }
 
 cleanup_smoke_processes() {
+  local exit_status=$?
+  trap '' INT TERM HUP
   local pid deadline
   if (( ${#smoke_pids[@]} > 0 )); then
     for pid in "${smoke_pids[@]}"; do
@@ -163,12 +165,13 @@ cleanup_smoke_processes() {
   if (( smoke_data_dir_owned )) && [[ -n "$smoke_data_dir" && -d "$smoke_data_dir" ]]; then
     rm -rf "$smoke_data_dir"
   fi
-  return 0
+  exit "$exit_status"
 }
 
 trap cleanup_smoke_processes EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 [[ -d "$tested_app_path" ]] \
   || fail "Application bundle is missing: $tested_app_path"
