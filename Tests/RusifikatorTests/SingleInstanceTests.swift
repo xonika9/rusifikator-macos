@@ -185,6 +185,35 @@ final class InstanceLockTests: XCTestCase {
         XCTAssertEqual(try posixPermissions(of: directory), 0o700)
     }
 
+    func testReadOnlyLockDirectoryIsNotWidenedAndFails() throws {
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o500],
+            ofItemAtPath: directory.path
+        )
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o700],
+                ofItemAtPath: directory.path
+            )
+        }
+        XCTAssertEqual(try posixPermissions(of: directory), 0o500)
+
+        let lock = InstanceLock(url: lockURL)
+        XCTAssertThrowsError(try lock.acquire()) { error in
+            XCTAssertEqual(
+                error as? InstanceLock.Failure,
+                .unavailableLockFile
+            )
+        }
+        XCTAssertFalse(lock.isHeld)
+        XCTAssertEqual(try posixPermissions(of: directory), 0o500)
+    }
+
     func testAcquireTightensExistingLockFilePermissions() throws {
         try FileManager.default.createDirectory(
             at: directory,
@@ -212,6 +241,10 @@ final class InstanceLockTests: XCTestCase {
             attributes: [.posixPermissions: 0o700]
         )
         XCTAssertEqual(mkfifo(lockURL.path, 0o644), 0)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o644],
+            ofItemAtPath: lockURL.path
+        )
 
         let lock = InstanceLock(url: lockURL)
         XCTAssertThrowsError(try lock.acquire()) { error in

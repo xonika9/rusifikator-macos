@@ -46,7 +46,6 @@ final class InstanceLock {
         } catch {
             throw Failure.unavailableLockFile
         }
-        Self.tightenExistingDirectoryPermissionsIfOwned(at: directoryURL)
 
         let opened = open(
             url.path,
@@ -78,6 +77,7 @@ final class InstanceLock {
             return false
         }
 
+        Self.tightenExistingDirectoryPermissionsIfOwned(at: directoryURL)
         _ = fchmod(opened, 0o600)
         descriptor = opened
         return true
@@ -99,11 +99,14 @@ final class InstanceLock {
         guard fstat(directoryDescriptor, &directoryStat) == 0,
               (directoryStat.st_mode & S_IFMT) == S_IFDIR,
               directoryStat.st_uid == geteuid(),
-              (directoryStat.st_mode & S_ISVTX) == 0,
-              (directoryStat.st_mode & 0o777) != 0o700 else {
+              (directoryStat.st_mode & S_ISVTX) == 0 else {
             return
         }
-        _ = fchmod(directoryDescriptor, 0o700)
+        let currentPermissions = directoryStat.st_mode & 0o777
+        guard (currentPermissions & 0o077) != 0 else {
+            return
+        }
+        _ = fchmod(directoryDescriptor, currentPermissions & 0o700)
     }
 
     func release() {
