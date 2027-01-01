@@ -1000,6 +1000,117 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(loaded, .loaded([stored]))
     }
 
+    func testPersistDoesNotWidenReadOnlyDirectoryAndFailsCleanly() async throws {
+        let fileURL = temporaryFileURL()
+        let directoryURL = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: directoryURL,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o500],
+            ofItemAtPath: directoryURL.path
+        )
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o700],
+                ofItemAtPath: directoryURL.path
+            )
+        }
+        XCTAssertEqual(filePermissions(at: directoryURL), 0o500)
+
+        let persistence = HistoryPersistence(fileURL: fileURL)
+        let stored = entry("Исходник", "Результат", at: 1)
+
+        do {
+            try await persistence.persist([stored], generation: 1)
+            XCTFail("Expected persist to fail in a read-only directory")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, NSPOSIXErrorDomain)
+            XCTAssertEqual(error.code, Int(EACCES))
+        }
+
+        XCTAssertEqual(filePermissions(at: directoryURL), 0o500)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+    }
+
+    func testPersistTightensPreexistingDirectoryPermissionsAndWritesOwnerOnlyHistoryFile() async throws {
+        let fileURL = temporaryFileURL()
+        let directoryURL = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: directoryURL,
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: directoryURL.path
+        )
+        XCTAssertEqual(filePermissions(at: directoryURL), 0o755)
+
+        let persistence = HistoryPersistence(fileURL: fileURL)
+        let stored = entry("Исходник", "Результат", at: 1)
+        try await persistence.persist([stored], generation: 1)
+
+        XCTAssertEqual(filePermissions(at: directoryURL), 0o700)
+        XCTAssertEqual(filePermissions(at: fileURL), 0o600)
+        XCTAssertEqual(try directoryContents(directoryURL), ["history.json"])
+        let loaded = await persistence.load(maximumEntryCount: HistoryStore.maximumEntryCount)
+        XCTAssertEqual(loaded, .loaded([stored]))
+    }
+
+    func testTightenDirectoryPermissionsDoesNotFollowSymlink() throws {
+        let baseDirectory = temporaryFileURL().deletingLastPathComponent()
+        let targetDirectory = baseDirectory.appendingPathComponent("target", isDirectory: true)
+        let symlinkDirectory = baseDirectory.appendingPathComponent("link", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: targetDirectory,
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: targetDirectory.path
+        )
+        try FileManager.default.createSymbolicLink(
+            at: symlinkDirectory,
+            withDestinationURL: targetDirectory
+        )
+
+        OwnerOnlyFileIO.tightenExistingDirectoryPermissionsIfOwned(at: symlinkDirectory)
+
+        XCTAssertEqual(filePermissions(at: targetDirectory), 0o755)
+    }
+
+    func testOwnerOnlyFileIOWriteAllFailsWithEIOOnZeroByteWriteAndRetriesEINTR() throws {
+        var zeroWriteCalls = 0
+        XCTAssertThrowsError(
+            try OwnerOnlyFileIO.writeAll(Data("abc".utf8), to: -1) { _, _, _ in
+                zeroWriteCalls += 1
+                return 0
+            }
+        ) { error in
+            let posix = error as NSError
+            XCTAssertEqual(posix.domain, NSPOSIXErrorDomain)
+            XCTAssertEqual(posix.code, Int(EIO))
+        }
+        XCTAssertEqual(zeroWriteCalls, 1)
+
+        var collected = Data()
+        var attempts = 0
+        try OwnerOnlyFileIO.writeAll(Data("hello".utf8), to: -1) { _, pointer, count in
+            attempts += 1
+            if attempts == 1 {
+                errno = EINTR
+                return -1
+            }
+            let chunk = min(2, count)
+            collected.append(pointer.assumingMemoryBound(to: UInt8.self), count: chunk)
+            return chunk
+        }
+        XCTAssertEqual(attempts, 4)
+        XCTAssertEqual(collected, Data("hello".utf8))
+    }
+
     func testSuccessfulInitialLoadRetryWithNoNewEntriesRestoresWithoutPersisting() async {
         let stored = entry("Сохранённый", "Результат", at: 1)
         let persistence = ControlledHistoryPersistence(entries: [stored])

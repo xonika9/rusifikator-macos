@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import Observation
 
@@ -548,12 +547,6 @@ struct HistoryPersistenceHooks: Sendable {
 actor HistoryPersistence: HistoryPersisting {
     static let defaultMaximumFileSizeBytes = 64 * 1024 * 1024
 
-    private enum FileReadOutcome {
-        case loaded(Data)
-        case missing
-        case failed
-    }
-
     private let fileURL: URL
     private let hooks: HistoryPersistenceHooks
     private let maximumFileSizeBytes: Int
@@ -572,7 +565,11 @@ actor HistoryPersistence: HistoryPersisting {
 
     func load(maximumEntryCount: Int) -> HistoryLoadResult {
         let data: Data
-        switch readRegularFile(at: fileURL) {
+        switch OwnerOnlyFileIO.readRegularFile(
+            at: fileURL,
+            maximumBytes: maximumFileSizeBytes,
+            afterStat: hooks.afterLoadStat
+        ) {
         case let .loaded(loadedData):
             data = loadedData
         case .missing:
@@ -588,85 +585,6 @@ actor HistoryPersistence: HistoryPersisting {
             return .loaded(Array(decoded.prefix(maximumEntryCount)))
         } catch {
             return .corrupted
-        }
-    }
-
-    private func readRegularFile(at url: URL) -> FileReadOutcome {
-        url.withUnsafeFileSystemRepresentation { path in
-            guard let path else {
-                return .failed
-            }
-
-            var fileDescriptor: Int32 = -1
-            while true {
-                fileDescriptor = Darwin.open(
-                    path,
-                    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
-                )
-                if fileDescriptor >= 0 {
-                    break
-                }
-                let openErrno = errno
-                if openErrno == EINTR {
-                    continue
-                }
-                return openErrno == ENOENT ? .missing : .failed
-            }
-            defer {
-                _ = Darwin.close(fileDescriptor)
-            }
-
-            var fileStat = stat()
-            guard Darwin.fstat(fileDescriptor, &fileStat) == 0 else {
-                return .failed
-            }
-            guard (fileStat.st_mode & S_IFMT) == S_IFREG else {
-                return .failed
-            }
-            guard fileStat.st_size >= 0,
-                  fileStat.st_size <= Int64(maximumFileSizeBytes) else {
-                return .failed
-            }
-
-            hooks.afterLoadStat?(url)
-
-            let expectedSize = Int(fileStat.st_size)
-            var data = Data()
-            if expectedSize > 0 {
-                data.reserveCapacity(expectedSize)
-            }
-
-            let chunkSize = 64 * 1024
-            var buffer = [UInt8](repeating: 0, count: chunkSize)
-
-            while true {
-                let remaining = maximumFileSizeBytes - data.count
-                // Request up to remaining + 1 bytes so growth past the cap after fstat
-                // is detected even after reading exactly maximumFileSizeBytes.
-                let bytesToRead = remaining >= chunkSize ? chunkSize : remaining + 1
-                let (bytesRead, readErrno): (Int, Int32) = buffer.withUnsafeMutableBytes { rawBuffer in
-                    guard let baseAddress = rawBuffer.baseAddress else {
-                        return (-1, EINVAL)
-                    }
-                    let count = Darwin.read(fileDescriptor, baseAddress, bytesToRead)
-                    return (count, count < 0 ? errno : 0)
-                }
-                if bytesRead < 0 {
-                    if readErrno == EINTR {
-                        continue
-                    }
-                    return .failed
-                }
-                if bytesRead == 0 {
-                    break
-                }
-                if bytesRead > remaining {
-                    return .failed
-                }
-                data.append(contentsOf: buffer[0..<bytesRead])
-            }
-
-            return .loaded(data)
         }
     }
 
@@ -686,76 +604,14 @@ actor HistoryPersistence: HistoryPersisting {
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
-        try fileManager.setAttributes(
-            [.posixPermissions: 0o700],
-            ofItemAtPath: directoryURL.path
-        )
+        OwnerOnlyFileIO.tightenExistingDirectoryPermissionsIfOwned(at: directoryURL)
 
         let data = try JSONEncoder().encode(entries)
-        let temporaryURL = directoryURL.appendingPathComponent(
-            ".\(fileURL.lastPathComponent).\(UUID().uuidString).tmp"
+        try OwnerOnlyFileIO.writeAtomically(
+            data,
+            to: fileURL,
+            beforeWrite: hooks.beforeWrite,
+            beforeReplace: hooks.beforeReplace
         )
-        let fileDescriptor = open(
-            temporaryURL.path,
-            O_WRONLY | O_CREAT | O_EXCL,
-            0o600
-        )
-        guard fileDescriptor >= 0 else {
-            throw historyPOSIXError(errno)
-        }
-        var openDescriptor: Int32? = fileDescriptor
-        var didReplace = false
-        defer {
-            if let openDescriptor {
-                _ = close(openDescriptor)
-            }
-            if !didReplace {
-                _ = unlink(temporaryURL.path)
-            }
-        }
-
-        guard fchmod(fileDescriptor, 0o600) == 0 else {
-            throw historyPOSIXError(errno)
-        }
-        try hooks.beforeWrite?(temporaryURL)
-        try writeData(data, to: fileDescriptor)
-        guard close(fileDescriptor) == 0 else {
-            let code = errno
-            openDescriptor = nil
-            throw historyPOSIXError(code)
-        }
-        openDescriptor = nil
-        try hooks.beforeReplace?(temporaryURL)
-        guard rename(temporaryURL.path, fileURL.path) == 0 else {
-            throw historyPOSIXError(errno)
-        }
-        didReplace = true
     }
-
-    private func writeData(_ data: Data, to fileDescriptor: Int32) throws {
-        try data.withUnsafeBytes { buffer in
-            guard let baseAddress = buffer.baseAddress else {
-                return
-            }
-            var offset = 0
-            while offset < buffer.count {
-                let written = Darwin.write(
-                    fileDescriptor,
-                    baseAddress.advanced(by: offset),
-                    buffer.count - offset
-                )
-                if written < 0 {
-                    if errno == EINTR {
-                        continue
-                    }
-                    throw historyPOSIXError(errno)
-                }
-                offset += written
-            }
-        }
-    }
-}
-
-private func historyPOSIXError(_ code: Int32) -> NSError {
-    NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: nil)
 }

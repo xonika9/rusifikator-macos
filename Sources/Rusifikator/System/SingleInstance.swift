@@ -77,36 +77,10 @@ final class InstanceLock {
             return false
         }
 
-        Self.tightenExistingDirectoryPermissionsIfOwned(at: directoryURL)
+        OwnerOnlyFileIO.tightenExistingDirectoryPermissionsIfOwned(at: directoryURL)
         _ = fchmod(opened, 0o600)
         descriptor = opened
         return true
-    }
-
-    private static func tightenExistingDirectoryPermissionsIfOwned(at directoryURL: URL) {
-        let directoryDescriptor = open(
-            directoryURL.path,
-            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
-        )
-        guard directoryDescriptor >= 0 else {
-            return
-        }
-        defer {
-            close(directoryDescriptor)
-        }
-
-        var directoryStat = stat()
-        guard fstat(directoryDescriptor, &directoryStat) == 0,
-              (directoryStat.st_mode & S_IFMT) == S_IFDIR,
-              directoryStat.st_uid == geteuid(),
-              (directoryStat.st_mode & S_ISVTX) == 0 else {
-            return
-        }
-        let currentPermissions = directoryStat.st_mode & 0o777
-        guard (currentPermissions & 0o077) != 0 else {
-            return
-        }
-        _ = fchmod(directoryDescriptor, currentPermissions & 0o700)
     }
 
     func release() {
